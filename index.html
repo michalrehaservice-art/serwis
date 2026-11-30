@@ -146,13 +146,13 @@ function localPreview(z,P){const D=D_(),k=D.klienci.find(x=>x.id==z.klientId)||{
 // ---------- synchronizacja ----------
 async function sync(){await ready;
  if(!ST.cfg)throw new Error('Najpierw skonfiguruj połączenie (ikona ⚙)');
- const rep={sent:0,conflicts:[],errors:[]},todo=ST.q.slice(),keep=[];let p=0;
+ const rep={sent:0,conflicts:[],errors:[],infos:[]},todo=ST.q.slice(),keep=[];let p=0;
  try{while(p<todo.length){
   const batch=[],first=todo[p];
   if(first.t=='upload'||first.t=='protokol')batch.push(first);else for(let i=p;i<todo.length&&batch.length<25&&todo[i].t!='upload'&&todo[i].t!='protokol';i++)batch.push(todo[i]);
   const ops=await Promise.all(batch.map(async op=>op.t=='upload'?Object.assign({},op,{b64:await kvGet('b_'+op.ref)}):op));
   const r=await net({a:'push',ops:ops,map:ST.map||{}});
-  ST.map=r.map||ST.map;rep.conflicts=rep.conflicts.concat(r.conflicts||[]);
+  ST.map=r.map||ST.map;rep.conflicts=rep.conflicts.concat(r.conflicts||[]);rep.infos=rep.infos.concat(r.infos||[]);
   batch.forEach((op,i)=>{const er=(r.errors||[]).find(x=>x.i==i);if(er){keep.push(Object.assign({},op,{err:er.msg}));rep.errors.push({op:op,msg:er.msg})}else{rep.sent++;if(op.t=='upload')kvDel('b_'+op.ref)}});
   p+=batch.length;ST.q=keep.concat(todo.slice(p));persist()}
  }finally{ST.q=keep.concat(todo.slice(p));persist()}
@@ -163,7 +163,7 @@ async function sync(){await ready;
 // ---------- interfejs ----------
 const OFF=window.OFF={
  async run(){$('#busy').hidden=false;try{const r=await sync();$('#busy').hidden=true;run('init');this.report(r)}catch(e){$('#busy').hidden=true;alert('Synchronizacja nie powiodła się: '+e.message+'\nNiewysłane zmiany zostały zachowane w telefonie.')}},
- report(r){const dlg=$('#dlg');dlg.innerHTML='<h3>Synchronizacja zakończona</h3><p>✔ Wysłano zmian: <b>'+r.sent+'</b><br>✔ Pobrano najnowsze dane z serwera.</p>'+
+ report(r){const dlg=$('#dlg');dlg.innerHTML='<h3>Synchronizacja zakończona</h3><p>✔ Wysłano zmian: <b>'+r.sent+'</b><br>✔ Pobrano najnowsze dane z serwera.</p>'+(r.infos.length?'<p>'+r.infos.map(esc).join('<br>')+'</p>':'')+
   (r.conflicts.length?'<h4 style="color:#b45309">⚠ Konflikty ('+r.conflicts.length+')</h4><p class="m">Twoja nowsza zmiana nadpisała serwer. Szczegóły wysłano mailem na service@rehaservice.pl.</p>'+r.conflicts.map(c=>'<div class="card"><div class="d"><b>'+esc(c.label)+'</b>'+(c.note?'<br>'+esc(c.note):'')+c.fields.map(f=>'<br><small>• '+esc(f.f)+': było „'+esc(f.serwer)+'”, jest „'+esc(f.urzadzenie)+'”</small>').join('')+'</div></div>').join(''):'')+
   (r.errors.length?'<h4 style="color:#b91c1c">✖ Nie wysłano ('+r.errors.length+')</h4>'+r.errors.map(x=>'<div class="card"><div class="d">'+esc(x.msg)+'</div></div>').join('')+'<p class="m">Te zmiany zostały w telefonie – możesz je poprawić albo odrzucić na ekranie głównym.</p>':'')+
   '<div class="row"><button id="rp">OK</button></div>';dlg.showModal();$('#rp').onclick=()=>dlg.close()},
@@ -488,16 +488,18 @@ function protDlg(id,keep){const z=D.zlecenia.find(x=>x.id==id),k=D.klienci.find(
  const pu=kontById(z.kontakt_uz),kt=k.kontakt||(par&&par.kontakt)||'',mail=z.prot_email||(pu&&pu.email)||(kt.match(/[^\s,;]+@[^\s,;]+\.[^\s,;]+/)||[''])[0],tel=z.prot_tel||(pu&&pu.telefon)||(kt.match(/\+?\d[\d \-]{7,}\d/)||[''])[0],
   os=z.prot_osoba||(pu&&pu.osoba)||(kt.split('\n')[0]||'').replace(mail,'').replace(tel,'').replace(/[,;|]/g,' ').trim();
  const pk=z.pokaz!==''&&z.pokaz!=null?z.pokaz.split(','):['przeglady','praca','czesci','dojazd'];
+ const snd=z.prot_wyslij==='-'?false:(z.prot_wyslij?true:!!mail),sndTo=(z.prot_wyslij&&z.prot_wyslij!=='-')?z.prot_wyslij:mail;
  dlg.innerHTML='<h3>Protokół – '+esc(z.nr)+'</h3>'+
  '<label>Data wykonania usługi</label><input id="p_d" type="date" value="'+esc(z.data_wykonania||iso(new Date()))+'">'+
  (dv.length>1?'<label>Urządzenie w protokole</label><select id="p_u"><option value="">— nie wypełniaj —</option>'+dv.map(u=>'<option value="'+u.id+'"'+(u.id==z.prot_urz?' selected':'')+'>'+esc(u.nazwa+' ('+u.nr_seryjny+')')+'</option>').join('')+'</select>':'<input id="p_u" type="hidden" value="">')+
  '<label>Osoba kontaktowa</label><input id="p_o" value="'+esc(os)+'"><label>Telefon</label><input id="p_t" value="'+esc(tel)+'"><label>E-mail</label><input id="p_e" value="'+esc(mail)+'">'+
+ '<label class="chk" style="margin-top:12px"><input type="checkbox" id="p_snd"'+(snd?' checked':'')+'> Wyślij protokół (PDF) do klienta na:</label><input id="p_sm" type="email" value="'+esc(sndTo)+'" placeholder="adres e-mail klienta"><div class="m">Kopia zawsze trafia na service@rehaservice.pl</div>'+
  '<label>Co pokazać w kosztorysie dla klienta</label>'+[['przeglady','Koszt przeglądów (cena za szt. × ilość)'],['praca','Praca serwisanta'],['czesci','Części'],['dojazd','Dojazd']].map(a=>'<label class="chk"><input type="checkbox" class="pk" value="'+a[0]+'"'+(pk.includes(a[0])?' checked':'')+'> '+a[1]+'</label>').join('')+
  '<label>Uwagi dodatkowe (drukowane w protokole)</label><textarea id="p_w">'+esc(z.uwagi)+'</textarea>'+
  '<div class="row"><button id="pvb" class="g">👁 Podgląd protokołu</button></div>'+
  '<div class="row"><button id="sv">💾 Zapisz</button><button id="bk" class="g">← Wstecz</button><button id="sgn">✍ Zamknij i podpisz</button></div><div id="r" class="m"></div>';
  dlg.showModal();
- const P=()=>({data:$('#p_d').value,urzadzenieId:$('#p_u').value,osoba:$('#p_o').value,telefon:$('#p_t').value,email:$('#p_e').value,uwagi:$('#p_w').value,pokaz:[...dlg.querySelectorAll('.pk:checked')].map(i=>i.value).join(',')});
+ const P=()=>({data:$('#p_d').value,urzadzenieId:$('#p_u').value,osoba:$('#p_o').value,telefon:$('#p_t').value,email:$('#p_e').value,uwagi:$('#p_w').value,wyslij_do:$('#p_snd').checked?$('#p_sm').value.trim():'-',pokaz:[...dlg.querySelectorAll('.pk:checked')].map(i=>i.value).join(',')});
  const fail=e=>{$('#r').textContent='Błąd: '+e.message;['sv','sgn','pvb'].forEach(i=>$('#'+i).disabled=false)};
  const save=then=>{['sv','sgn','pvb'].forEach(i=>$('#'+i).disabled=true);$('#r').textContent='Zapisuję…';
   google.script.run.withSuccessHandler(r=>{D=r.d;render();['sv','sgn','pvb'].forEach(i=>$('#'+i).disabled=false);then()}).withFailureHandler(fail).protokol(id,P(),null,'save')};
@@ -505,7 +507,7 @@ function protDlg(id,keep){const z=D.zlecenia.find(x=>x.id==id),k=D.klienci.find(
  $('#sv').onclick=()=>save(()=>{$('#r').textContent='✔ Zapisano'});
  $('#pvb').onclick=()=>{$('#pvb').disabled=true;google.script.run.withSuccessHandler(r=>{$('#pvb').disabled=false;
    dlg2.className='full';dlg2.innerHTML='<h3 style="margin:0 0 8px">Podgląd protokołu</h3><iframe class="grow" id="pv"></iframe><div class="bot"><button id="pc">Zamknij podgląd</button></div>';dlg2.showModal();$('#pv').srcdoc=r.html;$('#pc').onclick=()=>dlg2.close()}).withFailureHandler(fail).protokol(id,P(),null,'preview')};
- $('#sgn').onclick=()=>save(()=>{const Pv=P();dlg.close();nameStep(id,Pv)})}
+ $('#sgn').onclick=()=>{if($('#p_snd').checked&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test($('#p_sm').value.trim())){alert('Podaj poprawny adres e-mail klienta albo odznacz wysyłkę protokołu.');return}save(()=>{const Pv=P();dlg.close();nameStep(id,Pv)})}}
 function nameStep(id,Pv){const z=D.zlecenia.find(x=>x.id==id),dlg2=$('#dlg2');
  dlg2.className='';dlg2.innerHTML='<h3>Podpis klienta</h3><p class="m">Protokół '+esc(z.nr)+'</p><label>Imię i nazwisko osoby podpisującej (można zostawić puste)</label><input id="p_n" value="'+esc(z.podpisujacy||Pv.osoba||'')+'" autocomplete="off">'+
  '<div class="row"><button id="nb" class="g">← Wstecz</button><button id="nx">Dalej – podpis ✍</button></div>';
@@ -527,9 +529,9 @@ function signStep(id,Pv,name){const z=D.zlecenia.find(x=>x.id==id),dlg2=$('#dlg2
   t.width=Math.max(10,sw);t.height=Math.max(10,sh);t.getContext('2d').drawImage(c,sx,sy,sw,sh,0,0,t.width,t.height);
   ['fin','clr','zm'].forEach(i=>$('#'+i).disabled=true);$('#r').textContent='Generuję PDF, zapisuję w folderze zlecenia i wysyłam e-mail…';
   google.script.run.withSuccessHandler(r=>{D=r.d;render();
-    if(r.local){dlg2.className='';dlg2.innerHTML='<h3>✅ Podpis zapisany w telefonie</h3><p>PDF powstanie, zapisze się w folderze zlecenia i pójdzie mailem na service@rehaservice.pl po kliknięciu „Odbierz i wyślij” (gdy będzie internet).</p><div class="row"><button id="done">Zamknij</button></div>';$('#done').onclick=()=>dlg2.close();return}
+    if(r.local){dlg2.className='';dlg2.innerHTML='<h3>✅ Podpis zapisany w telefonie</h3><p>PDF powstanie, zapisze się w folderze zlecenia i pójdzie mailem na service@rehaservice.pl po kliknięciu „Odbierz i wyślij” (gdy będzie internet). Kopia pójdzie na service@rehaservice.pl'+(Pv.wyslij_do&&Pv.wyslij_do!=='-'?' oraz do klienta na '+esc(Pv.wyslij_do):'')+'.</p><div class="row"><button id="done">Zamknij</button></div>';$('#done').onclick=()=>dlg2.close();return}
     dlg2.className='';dlg2.innerHTML='<h3>✅ Protokół gotowy</h3><p>📁 PDF zapisany jako załącznik w folderze zlecenia '+esc(z.nr)+'.</p>'+
-     (r.mail?'<p style="color:#b91c1c">⚠ Nie udało się wysłać e-maila do firmy: '+esc(r.mail)+'</p>':'<p>✉ Wysłano na adres '+esc('service@rehaservice.pl')+'.</p>')+
+     (r.mail?'<p style="color:#b91c1c">⚠ Nie udało się wysłać e-maila do firmy: '+esc(r.mail)+'</p>':'<p>✉ Kopia wysłana na adres service@rehaservice.pl.</p>')+(r.mailKlient==='ok'?'<p>✉ Protokół wysłany do klienta na '+esc(Pv.wyslij_do)+'.</p>':(r.mailKlient?'<p style="color:#b91c1c">⚠ Nie wysłano do klienta: '+esc(r.mailKlient)+'</p>':'<p class="m">Protokół nie został wysłany do klienta (odznaczone).</p>'))+
      '<div class="row"><a href="https://drive.google.com/uc?export=download&id='+esc(r.id)+'" target="_blank"><button type="button">⬇ Zapisz na komputerze</button></a><a href="'+esc(r.url)+'" target="_blank"><button type="button" class="g">📄 Otwórz PDF</button></a></div>'+
      mailBox(r.id,Pv.email)+'<div class="row"><button id="done" class="g">Zamknij</button></div>';
     bindMail(r.id,'Protokół '+z.nr);$('#done').onclick=()=>dlg2.close()})

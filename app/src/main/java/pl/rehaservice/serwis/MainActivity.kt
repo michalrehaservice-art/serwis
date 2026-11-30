@@ -2,9 +2,13 @@ package pl.rehaservice.serwis
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -74,7 +78,7 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        val js = "(function(){var d=document.querySelectorAll('dialog[open]');" +
+        val js = "(function(){if(document.getElementById('lockov'))return false;var d=document.querySelectorAll('dialog[open]');" +
             "if(d.length){d[d.length-1].close();return true}" +
             "if(typeof stack!=='undefined'&&stack.length){back();return true}return false})()"
         web.evaluateJavascript(js) { r ->
@@ -83,6 +87,34 @@ class MainActivity : Activity() {
     }
 
     inner class Bridge {
+        // Zapis pliku z Dysku w folderze Pobrane/Serwis i otwarcie go w zainstalowanej przeglądarce plików (PDF, zdjęcia)
+        @JavascriptInterface
+        fun saveFile(name: String, mime: String, b64: String): Boolean {
+            return try {
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                val v = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(MediaStore.Downloads.MIME_TYPE, mime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Serwis")
+                }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: return false
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                runOnUiThread {
+                    try {
+                        startActivity(
+                            Intent(Intent.ACTION_VIEW)
+                                .setDataAndType(uri, mime)
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    } catch (e: Exception) {
+                    }
+                }
+                true
+            } catch (e: Exception) {
+                false
+            }
+        }
+
         // Zapytanie do skryptu Google robi system Android (bez ograniczeń CORS); wynik wraca do strony przez OFFcb(id, błąd, tekst)
         @JavascriptInterface
         fun post(id: String, url: String, body: String) {

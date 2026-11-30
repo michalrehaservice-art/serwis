@@ -67,6 +67,7 @@ input[type=number]::-webkit-outer-spin-button,input[type=number]::-webkit-inner-
 <script>
 // ===== WARSTWA OFFLINE: zastępuje google.script.run lokalną bazą w telefonie + synchronizacją =====
 (function(){
+document.documentElement.style.visibility='hidden'; // do czasu sprawdzenia blokady PIN
 const KEYS={Klienci:'klienci',Adresy:'adresy',Urzadzenia:'urzadzenia',Zlecenia:'zlecenia',Kontakty:'kontakty',Rozmowy:'rozmowy',Oczekujace:'oczekujace'};
 const DONE=['Wykonane – brak faktury','Wykonane – faktura wystawiona','Wykonane'];
 const EMPTY=()=>({me:'',users:[],klienci:[],adresy:[],urzadzenia:[],zlecenia:[],kontakty:[],rozmowy:[],oczekujace:[]});
@@ -128,8 +129,9 @@ const API={
   if(mode=='final')ST.q.push({t:'protokol',zId:zId,P:cl(P),sig:sig});
   persist();return {d:cl(D),local:mode=='final',url:'',id:'',mail:''}}
 };
-['karta','pliki','wyslij','importUrz','importPdfUrz','zastosujWyniki','akceptujUrz','zapiszPdf'].forEach(fn=>{API[fn]=(...a)=>fwd(fn,a)});
+['karta','wyslij','importUrz','importPdfUrz','zastosujWyniki','akceptujUrz','zapiszPdf'].forEach(fn=>{API[fn]=(...a)=>fwd(fn,a)});
 
+API.pliki=async zId=>{await ready;if(String(zId).indexOf('tmp_')===0)throw new Error('To zlecenie nie jest jeszcze wysłane na serwer – najpierw „Odbierz i wyślij”');return (await net({a:'call',fn:'pliki',args:[zId]})).r};
 function localPreview(z,P){const D=D_(),k=D.klienci.find(x=>x.id==z.klientId)||{},par=k.rodzic&&D.klienci.find(x=>x.id==k.rodzic),zl=par||k,
  dv=(z.urzadzenia||'').split(',').map(i=>D.urzadzenia.find(u=>u.id==i)).filter(Boolean),e=s=>esc(s),
  L=[['przeglady','Przegląd urządzeń'],['praca','Praca serwisanta'],['czesci','Części'],['dojazd','Dojazd']].filter(a=>(P.pokaz||'').split(',').includes(a[0])).map(a=>{const c=costs(z,a[0]);return c.n>0?'<tr><td>'+a[1]+'</td><td align="right">'+money(c.n)+'</td><td align="right">'+money(c.b)+'</td></tr>':''}).join(''),
@@ -175,7 +177,7 @@ const OFF=window.OFF={
    $('#cf_r').textContent='Łączę…';ST.cfg={url:u,u:l,p:p};
    try{const j=await net({a:'login'});
     if(ST.q.length&&old&&old.u!=l){ST.cfg=old;throw new Error('Masz niewysłane zmiany innego użytkownika – najpierw je wyślij')}
-    setD(j.d);persist();$('#cf_r').textContent='✔ Zalogowano. Pobrano dane.';run('init');setTimeout(()=>dlg.close(),700)}
+    setD(j.d);persist();$('#cf_r').textContent='✔ Zalogowano. Pobrano dane.';run('init');setTimeout(()=>{dlg.close();if(!PIN)OFF.pinDlg()},700)}
    catch(e){ST.cfg=old;$('#cf_r').textContent='✖ '+e.message}};
   if($('#cf_out'))$('#cf_out').onclick=()=>{if(ST.q.length&&!confirm('Masz niewysłane zmiany ('+ST.q.length+'). Wylogowanie je USUNIE. Kontynuować?'))return;ST.cfg=null;ST.D=null;ST.S0=null;ST.q=[];persist();dlg.close();run('init')}}
 };
@@ -183,12 +185,63 @@ function card(){const nq=ST.q.length,bad=ST.q.map((o,i)=>[o,i]).filter(x=>x[0].e
  return '<div class="card" style="margin-top:14px"><div class="d" style="padding-top:12px"><button class="big g" onclick="OFF.run()" style="background:#1f3a5f;color:#fff;text-align:center">🔄 Odbierz i wyślij</button><div class="m">Niewysłane zmiany: <b>'+nq+'</b> · ostatnia synchronizacja: '+esc(ST.last||'—')+'<br>Połączenie: '+(navigator.onLine===false?'<b>brak internetu</b>':'jest')+'</div>'+
   bad.map(x=>'<div class="ev" style="color:#b91c1c">✖ '+esc(x[0].err)+' <button class="g" onclick="OFF.drop('+x[1]+')">Odrzuć</button></div>').join('')+'</div></div>'}
 window.addEventListener('load',async()=>{await ready;
- const h=document.querySelector('header');h.insertAdjacentHTML('beforeend','<button class="hx" id="hsync" onclick="OFF.run()" title="Odbierz i wyślij">🔄</button><button class="hx" onclick="OFF.cfgDlg()" title="Konfiguracja">⚙</button>');
+ try{const s=await kvGet('pin');if(s&&s.hash){PIN={salt:s.salt,hash:s.hash};fails=s.fails||0;until=s.until||0}}catch(e){}
+ watchThumbs();
+ const h=document.querySelector('header');h.insertAdjacentHTML('beforeend','<button class="hx" id="hsync" onclick="OFF.run()" title="Odbierz i wyślij">🔄</button><button class="hx" onclick="OFF.cfgDlg()" title="Konfiguracja">⚙</button><button class="hx" onclick="OFF.lock()" title="Zablokuj / PIN">🔒</button>');
  const oR=window.rHome,oRen=window.render;
  window.rHome=function(){oR();$('#main').insertAdjacentHTML('beforeend',card())};
  window.render=function(){oRen();const n=ST.q.length;$('#hsync').textContent='🔄'+(n?' '+n:'')};
- render();if(!ST.cfg)OFF.cfgDlg()});
+ render();if(PIN)lock();document.documentElement.style.visibility='';if(!ST.cfg)OFF.cfgDlg()});
 window.addEventListener('online',()=>{try{render()}catch(e){}});window.addEventListener('offline',()=>{try{render()}catch(e){}});
+
+// ---------- PIN ----------
+const enc=new TextEncoder(),sha=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(s)))).map(b=>('0'+b.toString(16)).slice(-2)).join('');
+let PIN=null,fails=0,until=0,locked=false,hiddenAt=0;
+const savePin=()=>kvSet('pin',PIN?{salt:PIN.salt,hash:PIN.hash,fails:fails,until:until}:null);
+function lock(){if(!PIN||locked)return;locked=true;
+ document.querySelectorAll('dialog[open]').forEach(d=>{try{d.close()}catch(e){}});
+ const o=document.createElement('div');o.id='lockov';o.style.cssText='position:fixed;inset:0;background:#1f3a5f;color:#fff;z-index:2147483647;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:20px;text-align:center;font-family:Arial,sans-serif';
+ const css='font-size:26px;text-align:center;width:220px;padding:10px;border-radius:8px;border:0',bt='font-size:18px;padding:12px 30px;border-radius:8px;border:0;background:#fff;color:#1f3a5f';
+ const unlock=()=>{o.remove();locked=false};
+ const main=()=>{o.innerHTML='<div style="font-size:48px">🔒</div><h2 style="margin:0">Serwis</h2><div>Podaj PIN</div><input id="lk_p" type="password" inputmode="numeric" autocomplete="off" maxlength="8" style="'+css+'"><div id="lk_m" style="min-height:22px"></div><button id="lk_ok" style="'+bt+'">Odblokuj</button><button id="lk_f" style="background:none;color:#cbd5e1;border:0;text-decoration:underline;padding:10px">Nie pamiętam PIN-u</button>';
+  const p=o.querySelector('#lk_p'),m=o.querySelector('#lk_m');
+  const go=async()=>{const now=Date.now();if(now<until){m.textContent='Odczekaj '+Math.ceil((until-now)/1000)+' s';return}
+   if(await sha(PIN.salt+p.value)===PIN.hash){fails=0;until=0;savePin();unlock();return}
+   fails++;if(fails>=5){until=now+300000;fails=0;m.textContent='Za dużo prób – odczekaj 5 minut'}else m.textContent='Zły PIN (pozostało prób: '+(5-fails)+')';p.value='';savePin()};
+  o.querySelector('#lk_ok').onclick=go;p.onkeydown=e=>{if(e.key=='Enter')go()};
+  o.querySelector('#lk_f').onclick=()=>{o.innerHTML='<h3>Reset PIN-u</h3><div>Podaj hasło do konta (to z konfiguracji)</div><input id="lk_w" type="password" style="'+css+'"><div id="lk_m" style="min-height:22px"></div><button id="lk_r" style="'+bt+'">Resetuj PIN</button><button id="lk_b" style="background:none;color:#cbd5e1;border:0;text-decoration:underline;padding:10px">Wróć</button>';
+   o.querySelector('#lk_b').onclick=main;
+   o.querySelector('#lk_r').onclick=()=>{if(ST.cfg&&o.querySelector('#lk_w').value===ST.cfg.p){PIN=null;fails=0;until=0;savePin();unlock();OFF.pinDlg()}else o.querySelector('#lk_m').textContent='Złe hasło'}};
+  setTimeout(()=>p.focus(),100)};
+ main();document.body.appendChild(o)}
+OFF.lock=()=>{if(PIN)lock();else OFF.pinDlg()};
+OFF.pinDlg=()=>{const dlg=$('#dlg');
+ dlg.innerHTML='<h3>🔒 PIN blokady</h3><p class="m">PIN (4–8 cyfr) będzie wymagany przy starcie aplikacji i po powrocie do niej po dłuższej przerwie.</p>'+(PIN?'<label>Obecny PIN</label><input id="pn_o" type="password" inputmode="numeric" autocomplete="off">':'')+
+  '<label>'+(PIN?'Nowy PIN (puste = wyłącz PIN)':'Nowy PIN')+'</label><input id="pn_1" type="password" inputmode="numeric" maxlength="8" autocomplete="off"><label>Powtórz PIN</label><input id="pn_2" type="password" inputmode="numeric" maxlength="8" autocomplete="off"><div id="pn_m" class="m"></div><div class="row"><button id="pn_ok">Zapisz</button></div>';
+ dlg.showModal();
+ $('#pn_ok').onclick=async()=>{const m=$('#pn_m'),a=$('#pn_1').value,b=$('#pn_2').value;
+  if(PIN&&await sha(PIN.salt+$('#pn_o').value)!==PIN.hash){m.textContent='Obecny PIN jest zły';return}
+  if(!a){PIN=null;savePin();dlg.close();return}
+  if(!/^\d{4,8}$/.test(a)){m.textContent='PIN musi mieć 4–8 cyfr';return}
+  if(a!==b){m.textContent='PIN-y się różnią';return}
+  const salt=Math.random().toString(36).slice(2);PIN={salt:salt,hash:await sha(salt+a)};fails=0;until=0;savePin();dlg.close()}};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)hiddenAt=Date.now();else if(PIN&&hiddenAt&&Date.now()-hiddenAt>90000)lock()});
+
+// ---------- pliki z Dysku bez logowania ----------
+OFF.openFile=async id=>{$('#busy').hidden=false;
+ try{const f=(await net({a:'call',fn:'plik',args:[id]})).r;$('#busy').hidden=true;
+  if(window.Android&&Android.saveFile){if(!Android.saveFile(f.name,f.mime,f.b64))alert('Nie udało się zapisać pliku w telefonie')}
+  else{const bin=atob(f.b64),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([u],{type:f.mime}));a.download=f.name;document.body.appendChild(a);a.click();a.remove()}}
+ catch(e){$('#busy').hidden=true;alert('Nie udało się otworzyć pliku: '+e.message)}};
+document.addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('a[href*="drive.google.com"]');if(!a)return;
+ const h=a.getAttribute('href'),m=/\/file\/d\/([\w-]+)/.exec(h)||/[?&]id=([\w-]+)/.exec(h);e.preventDefault();e.stopPropagation();
+ if(m)OFF.openFile(m[1]);else alert('Folder z dużymi plikami (np. filmami) otworzysz na komputerze w Dysku Google.')},true);
+const thQ=[];let thBusy=false;
+async function thumbs(){if(thBusy)return;thBusy=true;
+ while(thQ.length){const b=thQ.splice(0,6),ids=b.map(im=>(/[?&]id=([\w-]+)/.exec(im.getAttribute('src'))||[])[1]).filter(Boolean);
+  try{const r=(await net({a:'call',fn:'miniatury',args:[ids]})).r||[];b.forEach(im=>{const x=r.find(y=>im.getAttribute('src').indexOf(y.id)>=0);if(x&&x.b64)im.src='data:'+x.mime+';base64,'+x.b64})}catch(e){}}
+ thBusy=false}
+function watchThumbs(){new MutationObserver(ms=>{ms.forEach(m=>m.addedNodes.forEach(n=>{if(n.matches&&n.matches('img[src*="drive.google.com/thumbnail"]'))thQ.push(n);if(n.querySelectorAll)n.querySelectorAll('img[src*="drive.google.com/thumbnail"]').forEach(im=>thQ.push(im))}));if(thQ.length)thumbs()}).observe(document.body,{childList:true,subtree:true})}
 
 function mk(ok,ko){return new Proxy({},{get:(t,k)=>k==='withSuccessHandler'?f=>mk(f,ko):k==='withFailureHandler'?f=>mk(ok,f):(...a)=>{
  Promise.resolve().then(()=>{if(!API[k])throw new Error('Nieobsługiwana funkcja: '+k);return API[k](...a)}).then(r=>ok&&ok(r),e=>{if(ko)ko(e);else console.error(e)})}})}

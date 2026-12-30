@@ -52,7 +52,7 @@ header{position:sticky;top:0;z-index:10;gap:10px}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin-top:6px}
 .tile{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:170px;border-radius:16px;color:#fff;padding:18px;box-shadow:0 2px 6px #0003}
 .tile .ti{font-size:52px;line-height:1}.tile .tt{font-weight:700;font-size:24px}.tile .ts{font-size:13px;opacity:.92;text-align:center}
-.t1{background:#1f3a5f}.t2{background:#b45309}.t3{background:#047857}.t4{background:#6d28d9}
+.t5{background:#0e7490}.t6{background:#be185d}.t1{background:#1f3a5f}.t2{background:#b45309}.t3{background:#047857}.t4{background:#6d28d9}
 .big{display:block;width:100%;text-align:left;padding:16px;font-size:16px;margin:8px 0;border-radius:10px}
 .big small{opacity:.9;font-weight:400}.big.g{text-align:center}
 main label:not(.chk){display:block;margin:10px 0 3px;font-size:13px;color:#555}
@@ -68,9 +68,9 @@ input[type=number]::-webkit-outer-spin-button,input[type=number]::-webkit-inner-
 // ===== WARSTWA OFFLINE: zastępuje google.script.run lokalną bazą w telefonie + synchronizacją =====
 (function(){
 document.documentElement.style.visibility='hidden'; // do czasu sprawdzenia blokady PIN
-const KEYS={Klienci:'klienci',Adresy:'adresy',Urzadzenia:'urzadzenia',Zlecenia:'zlecenia',Kontakty:'kontakty',Rozmowy:'rozmowy',Oczekujace:'oczekujace'};
+const KEYS={Klienci:'klienci',Adresy:'adresy',Urzadzenia:'urzadzenia',Zlecenia:'zlecenia',Kontakty:'kontakty',Rozmowy:'rozmowy',Oczekujace:'oczekujace',Towary:'towary',Pozycje:'pozycje',Oferty:'oferty'};
 const DONE=['Wykonane – brak faktury','Wykonane – faktura wystawiona','Wykonane'];
-const EMPTY=()=>({me:'',users:[],klienci:[],adresy:[],urzadzenia:[],zlecenia:[],kontakty:[],rozmowy:[],oczekujace:[]});
+const EMPTY=()=>({me:'',users:[],klienci:[],adresy:[],urzadzenia:[],zlecenia:[],kontakty:[],rozmowy:[],oczekujace:[],towary:[],pozycje:[],oferty:[]});
 const cl=x=>JSON.parse(JSON.stringify(x));
 const p2=n=>('0'+n).slice(-2),today=()=>{const d=new Date();return d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())};
 const norm=s=>String(s||'').trim().toLowerCase().replace(/\s+/g,'');
@@ -81,15 +81,25 @@ const kvSet=(k,v)=>idb.then(db=>new Promise((ok,no)=>{const t=db.transaction('kv
 const kvDel=k=>idb.then(db=>new Promise(ok=>{const t=db.transaction('kv','readwrite');t.objectStore('kv').delete(k);t.oncomplete=()=>ok()}));
 const ready=(async()=>{try{const s=await kvGet('state');if(s)ST=Object.assign(ST,s)}catch(e){}})();
 let pq=Promise.resolve();const persist=()=>{pq=pq.then(()=>kvSet('state',ST)).catch(()=>{})};
-const D_=()=>ST.D||(ST.D=EMPTY());
+const D_=()=>{if(!ST.D)ST.D=EMPTY();['towary','pozycje','oferty'].forEach(k=>{ST.D[k]=ST.D[k]||[]});return ST.D};
+const nm=x=>parseFloat(String(x).replace(',','.'))||0;
 const rec=(D,sh,id)=>(D[KEYS[sh]]||[]).find(x=>x.id==id);
 function setD(d){ST.D=cl(d);ST.S0=cl(d);persist()}
+// części w zleceniu: lokalnie zmieniamy pozycję i stan magazynu (serwer zrobi to samo przy synchronizacji)
+function stokL(D,tid,delta){const t=(D.towary||[]).find(x=>x.id==tid);if(t&&String(t.bez_limitu)!='1')t.ilosc=String(Math.round((nm(t.ilosc)+delta)*1000)/1000)}
+function applyPoz(D,p){D.pozycje=D.pozycje||[];const i=D.pozycje.findIndex(x=>x.id==p.id),prev=i>=0?D.pozycje[i]:null,tid=p.towarId||(prev&&prev.towarId)||'';
+ stokL(D,tid,-(nm(p.ilosc)-(prev?nm(prev.ilosc):0)));
+ const o=Object.assign({},prev||{},cl(p),{towarId:tid});if(i>=0)D.pozycje[i]=o;else D.pozycje.push(o)}
+function delPoz(D,id){D.pozycje=D.pozycje||[];const i=D.pozycje.findIndex(x=>x.id==id);if(i>=0){stokL(D,D.pozycje[i].towarId,nm(D.pozycje[i].ilosc));D.pozycje.splice(i,1)}}
 function applyOp(D,op){
+ if(op.t=='poz'){applyPoz(D,op.p);return}
+ if(op.t=='pozdel'){delPoz(D,op.id);return}
  if(op.t=='save'){const L=D[KEYS[op.sheet]],i=L.findIndex(x=>x.id==op.obj.id);if(i>=0)L[i]=Object.assign({},L[i],op.obj);else L.push(cl(op.obj))}
  else if(op.t=='del')cascade(D,op.sheet,op.id)}
 function cascade(D,sh,id){const L=D[KEYS[sh]],i=L.findIndex(x=>x.id==id);if(i>=0)L.splice(i,1);
  if(sh=='Klienci'){['urzadzenia','adresy','kontakty'].forEach(k=>D[k]=D[k].filter(x=>x.klientId!=id))}
- if(sh=='Adresy')D.urzadzenia.forEach(u=>{if(u.adresId==id)u.adresId=''})}
+ if(sh=='Adresy')D.urzadzenia.forEach(u=>{if(u.adresId==id)u.adresId=''});
+ if(sh=='Zlecenia')(D.pozycje||[]).filter(p=>p.zlecenieId==id).forEach(p=>delPoz(D,p.id))}
 
 // ---------- sieć ----------
 const CB={};let seq=0;
@@ -105,7 +115,7 @@ function net(b){
 
 // ---------- „serwer” lokalny ----------
 const needSync=()=>{if(ST.q.length)throw new Error('Najpierw kliknij „Odbierz i wyślij” – masz niewysłane zmiany ('+ST.q.length+')')};
-async function fwd(fn,args){await ready;needSync();if(String(args[0]||'').indexOf('tmp_')===0)throw new Error('To zlecenie nie jest jeszcze wysłane na serwer – najpierw „Odbierz i wyślij”');
+async function fwd(fn,args){await ready;needSync();if(String(args[0]||'').indexOf('tmp_')===0)throw new Error('Ten element nie jest jeszcze wysłany na serwer – najpierw „Odbierz i wyślij”');
  const j=await net({a:'call',fn:fn,args:args}),r=j.r;if(r&&r.klienci)setD(r);else if(r&&r.d&&r.d.klienci)setD(r.d);return r}
 function qSave(name,o){const D=D_(),base=ST.S0&&rec(ST.S0,name,o.id);
  const ex=ST.q.find(x=>x.t=='save'&&x.sheet==name&&x.obj.id==o.id);
@@ -114,7 +124,7 @@ const API={
  async init(){await ready;const D=cl(D_());D.me=ST.cfg?ST.cfg.u:D.me;return D},
  async save(name,o){await ready;const D=D_();o=cl(o);
   if(name=='Urzadzenia'&&norm(o.nr_seryjny)&&D.urzadzenia.some(u=>u.klientId==o.klientId&&u.id!=o.id&&norm(u.nr_seryjny)==norm(o.nr_seryjny)))throw new Error('Urządzenie o numerze '+o.nr_seryjny+' już istnieje u tego klienta');
-  if(!o.id){o.id='tmp_'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);if(name=='Zlecenia'){o.nr='NOWE-'+(++ST.n);o.utworzono=today()}}
+  if(!o.id){o.id='tmp_'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);if(name=='Zlecenia'||name=='Oferty'){o.nr=(name=='Oferty'?'NOWA-':'NOWE-')+(++ST.n);o.utworzono=today()}}
   if(name=='Zlecenia'&&DONE.indexOf(o.status)>=0&&!o.data_wykonania)o.data_wykonania=today();
   applyOp(D,{t:'save',sheet:name,obj:o});qSave(name,o);persist();return cl(D)},
  async del(name,id){await ready;const D=D_();
@@ -129,7 +139,20 @@ const API={
   if(mode=='final')ST.q.push({t:'protokol',zId:zId,P:cl(P),sig:sig});
   persist();return {d:cl(D),local:mode=='final',url:'',id:'',mail:''}}
 };
-['karta','wyslij','importUrz','importPdfUrz','zastosujWyniki','akceptujUrz','zapiszPdf'].forEach(fn=>{API[fn]=(...a)=>fwd(fn,a)});
+['karta','wyslij','importUrz','importPdfUrz','zastosujWyniki','akceptujUrz','zapiszPdf','nipDane','oferta','ofertaWyslij','ofertaDoZlecenia','ofertaPlik','ofertaPlikUsun'].forEach(fn=>{API[fn]=(...a)=>fwd(fn,a)});
+// oferty i magazyn – lokalnie, wysyłane przy synchronizacji
+API.ofertaZapisz=async o=>{await ready;o=cl(o);if(!o.klientId)throw new Error('Wybierz klienta');
+ if(!o.id){o.id='tmp_'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);o.nr='NOWA-'+(++ST.n);o.utworzono=today()}
+ const D=D_();applyOp(D,{t:'save',sheet:'Oferty',obj:o});qSave('Oferty',o);persist();const r=rec(D,'Oferty',o.id);return {d:cl(D),id:o.id,nr:r.nr,utworzono:r.utworzono}};
+API.ofertaUsun=id=>API.del('Oferty',id);
+API.pozZapisz=async p=>{await ready;const D=D_();p=cl(p);const prev=p.id?(D.pozycje||[]).find(x=>x.id==p.id):null;
+ if(nm(p.ilosc)<=0)throw new Error('Ilość musi być większa od zera.');
+ if(!p.id)p.id='tmp_'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
+ if(p.rabat==null)p.rabat=prev?prev.rabat:'0';if(p.vat===''||p.vat==null)p.vat='23';
+ const full=Object.assign({},prev||{},p);applyPoz(D,full);
+ const ex=ST.q.find(x=>x.t=='poz'&&x.p.id==p.id);if(ex)ex.p=Object.assign({},ex.p,cl(full));else ST.q.push({t:'poz',p:cl(full)});
+ persist();return cl(D)};
+API.pozUsun=async id=>{await ready;const D=D_();delPoz(D,id);ST.q=ST.q.filter(x=>!(x.t=='poz'&&x.p.id==id));if(String(id).indexOf('tmp_')!==0)ST.q.push({t:'pozdel',id:id});persist();return cl(D)};
 
 API.pliki=async zId=>{await ready;if(String(zId).indexOf('tmp_')===0)throw new Error('To zlecenie nie jest jeszcze wysłane na serwer – najpierw „Odbierz i wyślij”');return (await net({a:'call',fn:'pliki',args:[zId]})).r};
 function localPreview(z,P){const D=D_(),k=D.klienci.find(x=>x.id==z.klientId)||{},par=k.rodzic&&D.klienci.find(x=>x.id==k.rodzic),zl=par||k,
@@ -146,24 +169,24 @@ function localPreview(z,P){const D=D_(),k=D.klienci.find(x=>x.id==z.klientId)||{
 // ---------- synchronizacja ----------
 async function sync(){await ready;
  if(!ST.cfg)throw new Error('Najpierw skonfiguruj połączenie (ikona ⚙)');
- const rep={sent:0,conflicts:[],errors:[]},todo=ST.q.slice(),keep=[];let p=0;
+ const rep={sent:0,conflicts:[],errors:[],infos:[]},todo=ST.q.slice(),keep=[];let p=0;
  try{while(p<todo.length){
   const batch=[],first=todo[p];
   if(first.t=='upload'||first.t=='protokol')batch.push(first);else for(let i=p;i<todo.length&&batch.length<25&&todo[i].t!='upload'&&todo[i].t!='protokol';i++)batch.push(todo[i]);
   const ops=await Promise.all(batch.map(async op=>op.t=='upload'?Object.assign({},op,{b64:await kvGet('b_'+op.ref)}):op));
   const r=await net({a:'push',ops:ops,map:ST.map||{}});
-  ST.map=r.map||ST.map;rep.conflicts=rep.conflicts.concat(r.conflicts||[]);
+  ST.map=r.map||ST.map;rep.conflicts=rep.conflicts.concat(r.conflicts||[]);rep.infos=rep.infos.concat(r.infos||[]);
   batch.forEach((op,i)=>{const er=(r.errors||[]).find(x=>x.i==i);if(er){keep.push(Object.assign({},op,{err:er.msg}));rep.errors.push({op:op,msg:er.msg})}else{rep.sent++;if(op.t=='upload')kvDel('b_'+op.ref)}});
   p+=batch.length;ST.q=keep.concat(todo.slice(p));persist()}
  }finally{ST.q=keep.concat(todo.slice(p));persist()}
  const j=await net({a:'pull'});setD(j.d);
- ST.q.forEach(op=>{if(op.t=='save'||op.t=='del')applyOp(ST.D,op)});
+ ST.q.forEach(op=>{if(op.t=='save'||op.t=='del'||op.t=='poz'||op.t=='pozdel')applyOp(ST.D,op)});
  ST.last=new Date().toLocaleString('pl-PL');persist();return rep}
 
 // ---------- interfejs ----------
 const OFF=window.OFF={
- async run(){$('#busy').hidden=false;try{const r=await sync();$('#busy').hidden=true;run('init');this.report(r)}catch(e){$('#busy').hidden=true;alert('Synchronizacja nie powiodła się: '+e.message+'\nNiewysłane zmiany zostały zachowane w telefonie.')}},
- report(r){const dlg=$('#dlg');dlg.innerHTML='<h3>Synchronizacja zakończona</h3><p>✔ Wysłano zmian: <b>'+r.sent+'</b><br>✔ Pobrano najnowsze dane z serwera.</p>'+
+ async run(){$('#busy').hidden=false;try{const r=await sync();$('#busy').hidden=true;try{if(typeof OF!=='undefined'&&OF&&ST.map&&ST.map[OF.id]){const nid=ST.map[OF.id];OF.id=nid;const o=((ST.D||{}).oferty||[]).find(x=>x.id==nid);if(o)OF.nr=o.nr;const v=stack[stack.length-1];if(v&&v.s=='oferta')v.id=nid}}catch(e){}run('init');this.report(r)}catch(e){$('#busy').hidden=true;alert('Synchronizacja nie powiodła się: '+e.message+'\nNiewysłane zmiany zostały zachowane w telefonie.')}},
+ report(r){const dlg=$('#dlg');dlg.innerHTML='<h3>Synchronizacja zakończona</h3><p>✔ Wysłano zmian: <b>'+r.sent+'</b><br>✔ Pobrano najnowsze dane z serwera.</p>'+(r.infos.length?'<p>'+r.infos.map(esc).join('<br>')+'</p>':'')+
   (r.conflicts.length?'<h4 style="color:#b45309">⚠ Konflikty ('+r.conflicts.length+')</h4><p class="m">Twoja nowsza zmiana nadpisała serwer. Szczegóły wysłano mailem na service@rehaservice.pl.</p>'+r.conflicts.map(c=>'<div class="card"><div class="d"><b>'+esc(c.label)+'</b>'+(c.note?'<br>'+esc(c.note):'')+c.fields.map(f=>'<br><small>• '+esc(f.f)+': było „'+esc(f.serwer)+'”, jest „'+esc(f.urzadzenie)+'”</small>').join('')+'</div></div>').join(''):'')+
   (r.errors.length?'<h4 style="color:#b91c1c">✖ Nie wysłano ('+r.errors.length+')</h4>'+r.errors.map(x=>'<div class="card"><div class="d">'+esc(x.msg)+'</div></div>').join('')+'<p class="m">Te zmiany zostały w telefonie – możesz je poprawić albo odrzucić na ekranie głównym.</p>':'')+
   '<div class="row"><button id="rp">OK</button></div>';dlg.showModal();$('#rp').onclick=()=>dlg.close()},
@@ -185,7 +208,7 @@ function card(){const nq=ST.q.length,bad=ST.q.map((o,i)=>[o,i]).filter(x=>x[0].e
  return '<div class="card" style="margin-top:14px"><div class="d" style="padding-top:12px"><button class="big g" onclick="OFF.run()" style="background:#1f3a5f;color:#fff;text-align:center">🔄 Odbierz i wyślij</button><div class="m">Niewysłane zmiany: <b>'+nq+'</b> · ostatnia synchronizacja: '+esc(ST.last||'—')+'<br>Połączenie: '+(navigator.onLine===false?'<b>brak internetu</b>':'jest')+'</div>'+
   bad.map(x=>'<div class="ev" style="color:#b91c1c">✖ '+esc(x[0].err)+' <button class="g" onclick="OFF.drop('+x[1]+')">Odrzuć</button></div>').join('')+'</div></div>'}
 window.addEventListener('load',async()=>{await ready;
- try{const s=await kvGet('pin');if(s&&s.hash){PIN={salt:s.salt,hash:s.hash};fails=s.fails||0;until=s.until||0}}catch(e){}
+ try{const s=await kvGet('pin');if(s&&s.hash){PIN={salt:s.salt,hash:s.hash,mins:(typeof s.mins=='number'?s.mins:120)};fails=s.fails||0;until=s.until||0}}catch(e){}
  watchThumbs();
  const h=document.querySelector('header');h.insertAdjacentHTML('beforeend','<button class="hx" id="hsync" onclick="OFF.run()" title="Odbierz i wyślij">🔄</button><button class="hx" onclick="OFF.cfgDlg()" title="Konfiguracja">⚙</button><button class="hx" onclick="OFF.lock()" title="Zablokuj / PIN">🔒</button>');
  const oR=window.rHome,oRen=window.render;
@@ -197,7 +220,8 @@ window.addEventListener('online',()=>{try{render()}catch(e){}});window.addEventL
 // ---------- PIN ----------
 const enc=new TextEncoder(),sha=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(s)))).map(b=>('0'+b.toString(16)).slice(-2)).join('');
 let PIN=null,fails=0,until=0,locked=false,hiddenAt=0;
-const savePin=()=>kvSet('pin',PIN?{salt:PIN.salt,hash:PIN.hash,fails:fails,until:until}:null);
+const savePin=()=>kvSet('pin',PIN?{salt:PIN.salt,hash:PIN.hash,mins:PIN.mins,fails:fails,until:until}:null);
+const MINS=[[0,'od razu po wyjściu z aplikacji'],[1,'po 1 minucie'],[5,'po 5 minutach'],[15,'po 15 minutach'],[30,'po 30 minutach'],[60,'po 1 godzinie'],[120,'po 2 godzinach'],[240,'po 4 godzinach']];
 function lock(){if(!PIN||locked)return;locked=true;
  document.querySelectorAll('dialog[open]').forEach(d=>{try{d.close()}catch(e){}});
  const o=document.createElement('div');o.id='lockov';o.style.cssText='position:fixed;inset:0;background:#1f3a5f;color:#fff;z-index:2147483647;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:20px;text-align:center;font-family:Arial,sans-serif';
@@ -216,16 +240,19 @@ function lock(){if(!PIN||locked)return;locked=true;
  main();document.body.appendChild(o)}
 OFF.lock=()=>{if(PIN)lock();else OFF.pinDlg()};
 OFF.pinDlg=()=>{const dlg=$('#dlg');
- dlg.innerHTML='<h3>🔒 PIN blokady</h3><p class="m">PIN (4–8 cyfr) będzie wymagany przy starcie aplikacji i po powrocie do niej po dłuższej przerwie.</p>'+(PIN?'<label>Obecny PIN</label><input id="pn_o" type="password" inputmode="numeric" autocomplete="off">':'')+
-  '<label>'+(PIN?'Nowy PIN (puste = wyłącz PIN)':'Nowy PIN')+'</label><input id="pn_1" type="password" inputmode="numeric" maxlength="8" autocomplete="off"><label>Powtórz PIN</label><input id="pn_2" type="password" inputmode="numeric" maxlength="8" autocomplete="off"><div id="pn_m" class="m"></div><div class="row"><button id="pn_ok">Zapisz</button></div>';
+ dlg.innerHTML='<h3>🔒 PIN blokady</h3><p class="m">PIN (4–8 cyfr) jest wymagany przy starcie aplikacji i po powrocie do niej po przerwie, którą wybierzesz poniżej.</p>'+(PIN?'<label>Obecny PIN</label><input id="pn_o" type="password" inputmode="numeric" autocomplete="off">':'')+
+  '<label>'+(PIN?'Nowy PIN (puste = zostaw obecny)':'Nowy PIN')+'</label><input id="pn_1" type="password" inputmode="numeric" maxlength="8" autocomplete="off"><label>Powtórz PIN</label><input id="pn_2" type="password" inputmode="numeric" maxlength="8" autocomplete="off"><label>Blokuj aplikację</label><select id="pn_t">'+MINS.map(o=>'<option value="'+o[0]+'"'+(o[0]==(PIN?PIN.mins:120)?' selected':'')+'>'+o[1]+'</option>').join('')+'</select><div id="pn_m" class="m"></div><div class="row"><button id="pn_ok">Zapisz</button>'+(PIN?'<button id="pn_off" class="g">Wyłącz PIN</button>':'')+'</div>';
  dlg.showModal();
+ if($('#pn_off'))$('#pn_off').onclick=async()=>{if(await sha(PIN.salt+$('#pn_o').value)!==PIN.hash){$('#pn_m').textContent='Aby wyłączyć PIN, wpisz obecny PIN';return}PIN=null;savePin();dlg.close()};
  $('#pn_ok').onclick=async()=>{const m=$('#pn_m'),a=$('#pn_1').value,b=$('#pn_2').value;
   if(PIN&&await sha(PIN.salt+$('#pn_o').value)!==PIN.hash){m.textContent='Obecny PIN jest zły';return}
-  if(!a){PIN=null;savePin();dlg.close();return}
+  const mins=parseInt($('#pn_t').value,10);
+  if(!a&&PIN){PIN.mins=mins;savePin();dlg.close();return}
+  if(!a){dlg.close();return}
   if(!/^\d{4,8}$/.test(a)){m.textContent='PIN musi mieć 4–8 cyfr';return}
   if(a!==b){m.textContent='PIN-y się różnią';return}
-  const salt=Math.random().toString(36).slice(2);PIN={salt:salt,hash:await sha(salt+a)};fails=0;until=0;savePin();dlg.close()}};
-document.addEventListener('visibilitychange',()=>{if(document.hidden)hiddenAt=Date.now();else if(PIN&&hiddenAt&&Date.now()-hiddenAt>90000)lock()});
+  const salt=Math.random().toString(36).slice(2);PIN={salt:salt,hash:await sha(salt+a),mins:mins};fails=0;until=0;savePin();dlg.close()}};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)hiddenAt=Date.now();else if(PIN&&hiddenAt&&Date.now()-hiddenAt>=PIN.mins*60000)lock()});
 
 // ---------- pliki z Dysku bez logowania ----------
 OFF.openFile=async id=>{$('#busy').hidden=false;
@@ -250,7 +277,7 @@ window.google={script:{run:mk(null,null)}};
 
 </script>
 <script>
-let dopen=false,D={oczekujace:[],rozmowy:[],klienci:[],adresy:[],urzadzenia:[],zlecenia:[],users:[],me:''},tab='klienci',op=null,q='',fs='',cm=new Date();
+let dopen=false,D={oczekujace:[],rozmowy:[],klienci:[],adresy:[],urzadzenia:[],zlecenia:[],users:[],towary:[],pozycje:[],oferty:[],me:''},tab='klienci',op=null,q='',fs='',cm=new Date();
 const $=s=>document.querySelector(s),p2=n=>('0'+n).slice(-2);
 if(typeof HTMLDialogElement!=='undefined'){const _sm=HTMLDialogElement.prototype.showModal;HTMLDialogElement.prototype.showModal=function(){if(!this.querySelector('.xbtn'))this.insertAdjacentHTML('afterbegin','<button type="button" class="xbtn" aria-label="Zamknij" onclick="this.closest(\'dialog\').close()">✕</button>');_sm.call(this)}}
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -270,24 +297,26 @@ function popView(){stack.pop();render();goTop()}
 function rHome(){$('#ht').textContent='Serwis';
  const act=D.zlecenia.filter(z=>z.status!='Wykonane').length,akc=(D.oczekujace||[]).length;
  const T=(s,ic,t,sub,cl)=>'<button class="tile '+cl+'" data-act="sec" data-id="'+s+'"><span class="ti">'+ic+'</span><span class="tt">'+t+'</span><span class="ts">'+sub+'</span></button>';
- $('#main').innerHTML='<div class="tiles">'+T('klienci','👥','Klienci',D.klienci.length+' klientów','t1')+T('zlecenia','🔧','Zlecenia',act+' aktywnych'+(akc?' · 🆕 '+akc+' urządzeń do akceptacji':''),'t2')+T('moje','👤','Moje zlecenia',D.zlecenia.filter(z=>z.status!='Wykonane'&&svHas(z,D.me)).length+' aktywnych','t4')+T('kalendarz','📅','Kalendarz','terminy zleceń i przeglądy do telefonu','t3')+'</div>'}
+ $('#main').innerHTML='<div class="tiles">'+T('klienci','👥','Klienci',D.klienci.length+' klientów','t1')+T('zlecenia','🔧','Zlecenia',act+' aktywnych'+(akc?' · 🆕 '+akc+' urządzeń do akceptacji':''),'t2')+T('moje','👤','Moje zlecenia',D.zlecenia.filter(z=>z.status!='Wykonane'&&svHas(z,D.me)).length+' aktywnych','t4')+T('kalendarz','📅','Kalendarz','terminy zleceń i przeglądy do telefonu','t3')+T('towary','📦','Towary',(D.towary||[]).length+' pozycji w magazynie','t5')+T('oferty','📝','Oferty',(D.oferty||[]).filter(o=>(o.status||'Robocza')=='Robocza'||o.status=='Wysłana').length+' otwartych','t6')+'</div>'}
 function render(){
  let v=stack[stack.length-1];
  while(v&&(v.s=='z'||v.s=='koszty')&&!D.zlecenia.find(z=>z.id==v.id)){stack.pop();v=stack[stack.length-1]}
  if(v&&v.s=='hist'&&!D.klienci.find(k=>k.id==v.id)){stack.pop();v=stack[stack.length-1]}
  $('#me').textContent=D.me;$('#hb').hidden=!v;
  if(!v){rHome();return}
- $('#ht').textContent=({klienci:'Klienci',zlecenia:'Zlecenia',moje:'Moje zlecenia',kalendarz:'Kalendarz',hist:'Historia zleceń'})[v.s]||'';
- ({klienci:rK,zlecenia:rZ,moje:rZ,kalendarz:rC,hist:rHist,z:rZd,koszty:rKo})[v.s](v)}
+ $('#ht').textContent=({klienci:'Klienci',zlecenia:'Zlecenia',moje:'Moje zlecenia',kalendarz:'Kalendarz',hist:'Historia zleceń',towary:'Towary',oferty:'Oferty',oferta:'Oferta'})[v.s]||'';
+ ({klienci:rK,zlecenia:rZ,moje:rZ,kalendarz:rC,hist:rHist,z:rZd,koszty:rKo,towary:rT,oferty:rO,oferta:rOf})[v.s](v)}
 // ✕ w lewym górnym rogu: zlecenie i koszty zapisują się przed wyjściem
 function back(){const v=stack[stack.length-1];if(!v)return;
  if(v.s=='z'){flush(v.id,popView);return}
  if(v.s=='koszty'){saveKoszty(v.id);return}
+ if(v.s=='oferta'){ofBack();return}
  popView()}
 function costs(z,pokaz){const has=k=>(pokaz==null?'przeglady,praca,czesci,dojazd':pokaz).split(',').includes(k),L=[];
  const g=num(z.praca_godz),s=num(z.praca_stawka);
  if(has('przeglady')&&num(z.przeglad_cena)*num(z.przeglad_ilosc)>0)L.push({n:num(z.przeglad_cena)*num(z.przeglad_ilosc),v:vatv(z.przeglad_vat)});
  if(has('praca')&&g*s>0)L.push({n:g*s,v:vatv(z.praca_vat)});
+ if(has('czesci')&&z.id)(D.pozycje||[]).filter(p=>p.zlecenieId==z.id).forEach(p=>L.push({n:num(p.ilosc)*num(p.cena_netto)*(1-num(p.rabat)/100),v:vatv(p.vat)}));
  if(has('czesci')&&num(z.czesci_netto)>0)L.push({n:num(z.czesci_netto),v:vatv(z.czesci_vat)});
  if(has('dojazd')&&num(z.dojazd_netto)>0)L.push({n:num(z.dojazd_netto),v:vatv(z.dojazd_vat)});
  return {n:L.reduce((a,l)=>a+l.n,0),b:L.reduce((a,l)=>a+l.n*(1+l.v/100),0)}}
@@ -297,7 +326,7 @@ function form(title,fields,v,sheet,nodel){
  const dlg=$('#dlg');let h='<h3>'+title+'</h3>';
  fields.forEach(f=>{h+='<label>'+f.l+(f.r?' *':'')+'</label>';
   if(f.t=='area')h+='<textarea id="f_'+f.k+'">'+esc(v[f.k])+'</textarea>';
-  else if(f.t=='sel')h+='<select id="f_'+f.k+'">'+f.o.map(o=>'<option value="'+esc(o[0])+'"'+(o[0]==v[f.k]?' selected':'')+'>'+esc(o[1])+'</option>').join('')+'</select>';
+  else if(f.t=='sel')h+=(f.search?'<input id="s_'+f.k+'" placeholder="🔍 Szukaj na liście (nazwa, NIP, adres)…" autocomplete="off" style="margin-bottom:4px">':'')+'<select id="f_'+f.k+'"'+(f.search?' size="6"':'')+'>'+f.o.map(o=>'<option value="'+esc(o[0])+'"'+(o[0]==v[f.k]?' selected':'')+'>'+esc(o[1])+'</option>').join('')+'</select>';
   else if(f.t=='multi'){const cur=String(v[f.k]||'').split(',');h+='<div id="f_'+f.k+'">'+f.o.map(o=>'<label class="chk"><input type="checkbox" value="'+esc(o[0])+'"'+(cur.includes(o[0])?' checked':'')+'> '+esc(o[1])+'</label>').join('')+'</div>'}
   else if(f.t=='kont')h+='<select id="f_'+f.k+'"></select>';
   else if(f.t=='devs')h+='<div id="f_'+f.k+'"></div>';
@@ -305,6 +334,10 @@ function form(title,fields,v,sheet,nodel){
   else h+='<input id="f_'+f.k+'" type="'+(f.t||'text')+'" value="'+esc(v[f.k])+'">'});
  h+='<div class="row"><button id="ok">Zapisz</button><button id="no" class="g">Anuluj</button>'+(v.id&&!nodel?'<button id="rm" class="g">Usuń</button>':'')+'</div>';
  dlg.innerHTML=h;dlg.showModal();
+ fields.filter(f=>f.search).forEach(f=>{const si=$('#s_'+f.k),se=$('#f_'+f.k),nz=t=>String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9 ]/g,'');
+  const fill=sel=>{se.innerHTML=f.o.filter(o=>!si.value||nz(o[1]+' '+(o[2]||'')).includes(nz(si.value))||o[0]==sel).map(o=>'<option value="'+esc(o[0])+'"'+(o[0]==sel?' selected':'')+'>'+esc(o[1])+'</option>').join('')};
+  fill(v[f.k]);if(!se.value&&se.options.length)se.selectedIndex=0;
+  si.oninput=()=>{const old=se.value;fill(si.value?'':old);if(si.value&&se.options.length)se.selectedIndex=0;if(se.value!=old)se.dispatchEvent(new Event('change'))}});
  const devs=()=>{const el=$('#f_urzadzenia');if(!el)return;const k=$('#f_klientId').value,sel=(v.urzadzenia||'').split(',');
   const L=D.urzadzenia.filter(u=>u.klientId==k);el.innerHTML=(L.length>1?'<label class="chk"><input type="checkbox" class="all"> <b>Zaznacz wszystkie ('+L.length+')</b></label>':'')+L.map(u=>{const a=D.adresy.find(x=>x.id==u.adresId);return '<label class="chk"><input type="checkbox" value="'+u.id+'"'+(sel.includes(u.id)?' checked':'')+'> '+esc(u.nazwa)+' ('+esc(u.nr_seryjny)+')'+(a?' – '+esc(a.nazwa):'')+'</label>'}).join('')||'<i class="m">Klient nie ma urządzeń</i>';
   const al=el.querySelector('.all'),bx=()=>[...el.querySelectorAll('input[type=checkbox]:not(.all)')];
@@ -341,7 +374,7 @@ function cardK(k,nested,s){const dv=D.urzadzenia.filter(u=>u.klientId==k.id),ad=
  const grp=(title,addr,aid,edit)=>{const key=k.id+'|'+aid,list=dv.filter(u=>(u.adresId||'')==aid),o=opa[key]||(s&&list.some(u=>(u.nr_seryjny+' '+u.nazwa).toLowerCase().includes(s)));return '<div class="loc" style="cursor:pointer" onclick="opa[\''+key+'\']=!opa[\''+key+'\'];listK()"><span><b>'+(o?'▾ ':'▸ ')+title+'</b> <small>· '+list.length+' urz.</small><br><small>'+esc(addr)+'</small></span>'+edit+'</div>'+(o?list.map(devRow).join('')+'<div class="row"><button class="g" onclick="editU(\''+k.id+'\',null,\''+aid+'\')">+ Urządzenie tutaj</button><button class="g" onclick="importDlg(\''+k.id+'\',\''+aid+'\')">📥 Import z Excela</button><button class="g" onclick="importPdfDlg(\''+k.id+'\',\''+aid+'\')">📄 Import z PDF</button></div>':'')};
  return '<div class="card"'+(nested?' style="margin:8px 0 0;box-shadow:none;border:1px solid #cbd5e1"':'')+'><div class="h" onclick="opn[\''+k.id+'\']=!opn[\''+k.id+'\'];listK()"><b>'+(nested?'↳ ':'')+esc(k.nazwa)+'</b><small>'+(kids.length?kids.length+' kl. · ':'')+dv.length+' urz.</small></div>'+
  (open?'<div class="d">NIP: '+esc(k.nip)+(k.kontakt?'<br><small>'+lnk(k.kontakt)+'</small>':'')+kontSec(k)+
- '<div class="row"><button onclick="editK(\''+k.id+'\')">Edytuj klienta</button><button class="g" data-act="hist" data-id="'+k.id+'">📜 Historia zleceń ('+histOrders(k.id).length+')</button><button class="g" onclick="editA(\''+k.id+'\')">+ Dodaj adres</button>'+(nested?'':'<button class="g" onclick="editK(null,\''+k.id+'\')">+ Klient końcowy</button>')+'</div>'+
+ '<div class="row"><button onclick="editK(\''+k.id+'\')">Edytuj klienta</button><button class="g" data-act="hist" data-id="'+k.id+'">📜 Historia zleceń ('+histOrders(k.id).length+')</button><button onclick="editZ(null,\''+k.id+'\')">➕ Zlecenie</button><button class="g" onclick="ofNew(\''+k.id+'\')">📝 Oferta</button><button class="g" onclick="editA(\''+k.id+'\')">+ Dodaj adres</button>'+(nested?'':'<button class="g" onclick="editK(null,\''+k.id+'\')">+ Klient końcowy</button>')+'</div>'+
  grp('Siedziba',k.adres,'','')+ad.map(a=>grp(esc(a.nazwa||'Adres'),a.adres,a.id,'<button class="g" onclick="event.stopPropagation();editA(\''+k.id+'\',\''+a.id+'\')">✎</button>')).join('')+
  (kids.length?'<h4>Klienci końcowi ('+kids.length+')</h4>'+kids.map(c=>cardK(c,true,s)).join(''):'')+'</div>':'')+'</div>'}
 function listK(){const s=q.toLowerCase(),ids=new Set(D.klienci.map(k=>k.id));
@@ -349,7 +382,15 @@ function listK(){const s=q.toLowerCase(),ids=new Set(D.klienci.map(k=>k.id));
  $('#list').innerHTML=tops.map(k=>cardK(k,false,s)).join('')||'<p class="m">Brak klientów</p>'}
 function editK(id,rodzic){const v=D.klienci.find(x=>x.id==id)||{rodzic:rodzic||''};
  form(v.rodzic?'Klient końcowy':'Klient',[{k:'nazwa',l:'Nazwa firmy',r:1},{k:'adres',l:'Adres główny (siedziba)'},{k:'nip',l:'NIP'},{k:'kontakt',l:'Notatka kontaktowa (stare dane – osoby dodajesz niżej, w karcie klienta)',t:'area'},
-  {k:'rodzic',l:'Zleceniodawca (firma, która zleca nam pracę dla tego klienta)',t:'sel',o:[['','— brak (zwykły klient albo sam zleceniodawca)']].concat(D.klienci.filter(x=>!x.rodzic&&x.id!=id).map(x=>[x.id,x.nazwa]))}],v,'Klienci')}
+  {k:'rodzic',l:'Zleceniodawca (firma, która zleca nam pracę dla tego klienta)',t:'sel',o:[['','— brak (zwykły klient albo sam zleceniodawca)']].concat(D.klienci.filter(x=>!x.rodzic&&x.id!=id).map(x=>[x.id,x.nazwa]))}],v,'Klienci');
+ const ni=$('#f_nip');if(ni){ni.insertAdjacentHTML('afterend','<div class="row" style="margin:4px 0"><button type="button" id="nipb" class="g">🔎 Pobierz dane z NIP</button></div><div id="nipm" class="m" style="font-size:13px"></div>');
+  $('#nipb').onclick=async()=>{const m=$('#nipm'),btn=$('#nipb');m.textContent='Pobieram dane z rejestru VAT…';btn.disabled=true;
+   const ok=r=>{btn.disabled=false;ni.value=r.nip;if(r.nazwa)$('#f_nazwa').value=r.nazwa;if(r.adres)$('#f_adres').value=r.adres;m.textContent='✓ Pobrano: '+r.nazwa+(r.status?' (źródło/status: '+r.status+')':'')+'. Sprawdź dane i kliknij Zapisz.'};
+   const n=ni.value.replace(/^PL/i,'').replace(/\D/g,'');
+   if(n.length==10)try{const c=new AbortController();setTimeout(()=>c.abort(),8000);const d=new Date(),ds=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+    const j=await (await fetch('https://wl-api.mf.gov.pl/api/search/nip/'+n+'?date='+ds,{signal:c.signal})).json(),t=j&&j.result&&j.result.subject;
+    if(t&&t.name)return ok({nip:n,nazwa:t.name,adres:t.workingAddress||t.residenceAddress||'',status:t.statusVat||''})}catch(e){}
+   google.script.run.withSuccessHandler(ok).withFailureHandler(e=>{btn.disabled=false;m.textContent='✗ '+String(e.message||e).replace(/^Error: /,'')}).nipDane(ni.value)}}}
 function editA(kid,id){form('Dodatkowy adres',[{k:'nazwa',l:'Nazwa (np. Oddział Katowice)'},{k:'adres',l:'Adres',r:1}],D.adresy.find(x=>x.id==id)||{klientId:kid},'Adresy')}
 function editU(kid,id,aid){const v=D.urzadzenia.find(x=>x.id==id)||{klientId:kid,adresId:aid||''};
  form('Urządzenie',[{k:'nazwa',l:'Nazwa urządzenia',r:1},{k:'producent',l:'Producent'},{k:'model',l:'Model'},{k:'nr_seryjny',l:'Numer seryjny'},
@@ -419,7 +460,7 @@ function rZd(v){const z=D.zlecenia.find(x=>x.id==v.id),k=D.klienci.find(x=>x.id=
   '<label>Uwagi wewnętrzne (niewidoczne dla klienta)</label><textarea id="z_wew">'+esc(z.uwagi_wewn)+'</textarea></div></div>'+
  B('koszty','💰 Koszty'+(t.n>0?' <small>· netto '+money(t.n)+' zł · brutto '+money(t.b)+' zł</small>':' <small>· wpisz kwoty</small>'),'big')+
  (z.status=='Wykonane – brak faktury'?B('fv','🧾 Faktura wystawiona','big'):'')+(z.status=='Wykonane – faktura wystawiona'?B('paid','💰 Klient zapłacił','big'):'')+
- '<div class="row">'+B('edit','✎ Edytuj zlecenie')+B('karta','🖨 Karta')+B('prot','📝 Protokół')+B('wyn','🔬 Wyniki badań')+B('pliki','📎 Pliki')+'</div>'+
+ '<div class="row">'+B('edit','✎ Edytuj zlecenie')+B('karta','🖨 Karta')+B('prot','📝 Protokół')+B('ofz','📝 Oferta')+B('wyn','🔬 Wyniki badań')+B('pliki','📎 Pliki')+'</div>'+
  B('closeZ','Zamknij i zapisz','big g')}
 function readZ(id){const v=stack[stack.length-1];if(!v||v.s!='z'||v.id!=id)return null;const g=s=>{const e=$(s);return e?e.value:null},
  o={opis_prac:g('#z_opis'),data_wykonania:g('#z_data'),status:g('#z_st'),uwagi_wewn:g('#z_wew')};Object.keys(o).forEach(k=>{if(o[k]===null)delete o[k]});return o}
@@ -430,7 +471,7 @@ function flush(id,then){const z=D.zlecenia.find(x=>x.id==id),f=readZ(id);
 
 // ---------- EKRAN KOSZTÓW ----------
 const KF=['przeglad_cena','przeglad_ilosc','przeglad_vat','praca_godz','praca_stawka','praca_vat','czesci_opis','czesci_netto','czesci_vat','dojazd_netto','dojazd_vat'];
-function rKo(v){const z0=D.zlecenia.find(x=>x.id==v.id),nd=dvOf(z0).length,z=Object.assign({},z0,{przeglad_ilosc:z0.przeglad_ilosc||(nd?String(nd):'')});
+function rKo(v){const z0=D.zlecenia.find(x=>x.id==v.id),nd=dvOf(z0).length,z=Object.assign({},z0,KOS[v.id]||{});z.przeglad_ilosc=z.przeglad_ilosc||(nd?String(nd):'');
  $('#ht').textContent='Koszty – '+z0.nr;
  const n=(k,l)=>'<label>'+l+'</label><input id="c_'+k+'" type="text" inputmode="decimal" autocomplete="off" value="'+esc(z[k])+'" oninput="this.value=this.value.replace(/[^0-9.,]/g,\'\');sumKo()">',
  s=(k,l)=>'<label>'+l+'</label><select id="c_'+k+'" onchange="sumKo()">'+VATS.map(o=>'<option value="'+o[0]+'"'+(String(z[k]||'23')==o[0]?' selected':'')+'>'+o[1]+'</option>').join('')+'</select>',
@@ -438,14 +479,14 @@ function rKo(v){const z0=D.zlecenia.find(x=>x.id==v.id),nd=dvOf(z0).length,z=Obj
  $('#main').innerHTML='<p class="m" style="margin:0 0 8px">'+esc(kn(z0.klientId))+(devLabel(z0)?' · '+esc(devLabel(z0)):'')+'</p>'+
   sec('Koszt przeglądów','przeglady',n('przeglad_cena','Cena netto za 1 urządzenie (zł)')+n('przeglad_ilosc','Ilość urządzeń')+s('przeglad_vat','VAT'))+
   sec('Praca serwisanta','praca',n('praca_godz','Czas pracy (godziny)')+n('praca_stawka','Stawka za godzinę, netto (zł)')+s('praca_vat','VAT'))+
-  sec('Części','czesci','<label>Użyte części (opis)</label><textarea id="c_czesci_opis">'+esc(z.czesci_opis)+'</textarea>'+n('czesci_netto','Cena części, netto (zł)')+s('czesci_vat','VAT'))+
+  sec('Części','czesci',pozHtml(z0.id)+'<label>Inne części / opis (poza magazynem)</label><textarea id="c_czesci_opis">'+esc(z.czesci_opis)+'</textarea>'+n('czesci_netto','Cena części, netto (zł)')+s('czesci_vat','VAT'))+
   sec('Dojazd','dojazd',n('dojazd_netto','Dojazd, netto (zł)')+s('dojazd_vat','VAT'))+
   '<div class="stick"><div id="ko_sum"></div><button data-act="saveK" data-id="'+z0.id+'">Zapisz</button></div>';
  sumKo()}
-function sumKo(){const o={};KF.forEach(k=>{const e=$('#c_'+k);o[k]=e?e.value:''});
+function sumKo(){const o={id:(stack[stack.length-1]||{}).id};KF.forEach(k=>{const e=$('#c_'+k);o[k]=e?e.value:''});
  ['przeglady','praca','czesci','dojazd'].forEach(k=>{const t=costs(o,k),e=$('#ko_'+k);if(e)e.textContent=t.n>0?'netto '+money(t.n)+' zł · brutto '+money(t.b)+' zł':''});
  const t=costs(o),e=$('#ko_sum');if(e)e.innerHTML='Razem: netto <b>'+money(t.n)+' zł</b> · brutto <b>'+money(t.b)+' zł</b>'}
-function saveKoszty(id){const z=D.zlecenia.find(x=>x.id==id),o=Object.assign({},z);KF.forEach(k=>{const e=$('#c_'+k);if(e)o[k]=e.value.trim()});
+function saveKoszty(id){delete KOS[id];const z=D.zlecenia.find(x=>x.id==id),o=Object.assign({},z);KF.forEach(k=>{const e=$('#c_'+k);if(e)o[k]=e.value.trim()});
  if(!KF.some(k=>String(z[k]||'')!==String(o[k]||''))){popView();return}
  runThen(popView,'save','Zlecenia',o)}
 
@@ -460,9 +501,9 @@ const ACT={
  fv:id=>flush(id,()=>invDlg(id)),paid:id=>flush(id,()=>paidZ(id))};
 if(document.addEventListener)document.addEventListener('click',e=>{const b=e.target&&e.target.closest&&e.target.closest('[data-act]');if(b&&ACT[b.dataset.act])ACT[b.dataset.act](b.dataset.id)});
 
-function editZ(id){const v=D.zlecenia.find(x=>x.id==id)||{typ:'Przegląd',status:'Nowe',serwisant:D.me};
+function editZ(id,kid){const v=D.zlecenia.find(x=>x.id==id)||{typ:'Przegląd',status:'Nowe',serwisant:D.me,klientId:kid||''};
  form('Zlecenie '+(v.nr||'(nowe)'),[
-  {k:'klientId',l:'Klient',t:'sel',o:D.klienci.slice().sort((a,b)=>kn(a.id).localeCompare(kn(b.id))).map(k=>[k.id,kn(k.id)]),r:1},
+  {k:'klientId',l:'Klient',t:'sel',search:1,o:D.klienci.slice().sort((a,b)=>kn(a.id).localeCompare(kn(b.id))).map(k=>[k.id,kn(k.id),(k.nip||'')+' '+(k.adres||'')]),r:1},
   {k:'typ',l:'Rodzaj',t:'sel',o:[['Przegląd','Przegląd'],['Naprawa','Naprawa / usterka']]},
   {k:'urzadzenia',l:'Urządzenia',t:'devs'},
   {k:'kontakt_uz',l:'Osoba kontaktowa (użytkownik)',t:'kont'},
@@ -484,16 +525,18 @@ function protDlg(id,keep){const z=D.zlecenia.find(x=>x.id==id),k=D.klienci.find(
  const pu=kontById(z.kontakt_uz),kt=k.kontakt||(par&&par.kontakt)||'',mail=z.prot_email||(pu&&pu.email)||(kt.match(/[^\s,;]+@[^\s,;]+\.[^\s,;]+/)||[''])[0],tel=z.prot_tel||(pu&&pu.telefon)||(kt.match(/\+?\d[\d \-]{7,}\d/)||[''])[0],
   os=z.prot_osoba||(pu&&pu.osoba)||(kt.split('\n')[0]||'').replace(mail,'').replace(tel,'').replace(/[,;|]/g,' ').trim();
  const pk=z.pokaz!==''&&z.pokaz!=null?z.pokaz.split(','):['przeglady','praca','czesci','dojazd'];
+ const snd=z.prot_wyslij==='-'?false:(z.prot_wyslij?true:!!mail),sndTo=(z.prot_wyslij&&z.prot_wyslij!=='-')?z.prot_wyslij:mail;
  dlg.innerHTML='<h3>Protokół – '+esc(z.nr)+'</h3>'+
  '<label>Data wykonania usługi</label><input id="p_d" type="date" value="'+esc(z.data_wykonania||iso(new Date()))+'">'+
  (dv.length>1?'<label>Urządzenie w protokole</label><select id="p_u"><option value="">— nie wypełniaj —</option>'+dv.map(u=>'<option value="'+u.id+'"'+(u.id==z.prot_urz?' selected':'')+'>'+esc(u.nazwa+' ('+u.nr_seryjny+')')+'</option>').join('')+'</select>':'<input id="p_u" type="hidden" value="">')+
  '<label>Osoba kontaktowa</label><input id="p_o" value="'+esc(os)+'"><label>Telefon</label><input id="p_t" value="'+esc(tel)+'"><label>E-mail</label><input id="p_e" value="'+esc(mail)+'">'+
+ '<label class="chk" style="margin-top:12px"><input type="checkbox" id="p_snd"'+(snd?' checked':'')+'> Wyślij protokół (PDF) do klienta na:</label><input id="p_sm" type="email" value="'+esc(sndTo)+'" placeholder="adres e-mail klienta"><div class="m">Kopia zawsze trafia na service@rehaservice.pl</div>'+
  '<label>Co pokazać w kosztorysie dla klienta</label>'+[['przeglady','Koszt przeglądów (cena za szt. × ilość)'],['praca','Praca serwisanta'],['czesci','Części'],['dojazd','Dojazd']].map(a=>'<label class="chk"><input type="checkbox" class="pk" value="'+a[0]+'"'+(pk.includes(a[0])?' checked':'')+'> '+a[1]+'</label>').join('')+
  '<label>Uwagi dodatkowe (drukowane w protokole)</label><textarea id="p_w">'+esc(z.uwagi)+'</textarea>'+
  '<div class="row"><button id="pvb" class="g">👁 Podgląd protokołu</button></div>'+
  '<div class="row"><button id="sv">💾 Zapisz</button><button id="bk" class="g">← Wstecz</button><button id="sgn">✍ Zamknij i podpisz</button></div><div id="r" class="m"></div>';
  dlg.showModal();
- const P=()=>({data:$('#p_d').value,urzadzenieId:$('#p_u').value,osoba:$('#p_o').value,telefon:$('#p_t').value,email:$('#p_e').value,uwagi:$('#p_w').value,pokaz:[...dlg.querySelectorAll('.pk:checked')].map(i=>i.value).join(',')});
+ const P=()=>({data:$('#p_d').value,urzadzenieId:$('#p_u').value,osoba:$('#p_o').value,telefon:$('#p_t').value,email:$('#p_e').value,uwagi:$('#p_w').value,wyslij_do:$('#p_snd').checked?$('#p_sm').value.trim():'-',pokaz:[...dlg.querySelectorAll('.pk:checked')].map(i=>i.value).join(',')});
  const fail=e=>{$('#r').textContent='Błąd: '+e.message;['sv','sgn','pvb'].forEach(i=>$('#'+i).disabled=false)};
  const save=then=>{['sv','sgn','pvb'].forEach(i=>$('#'+i).disabled=true);$('#r').textContent='Zapisuję…';
   google.script.run.withSuccessHandler(r=>{D=r.d;render();['sv','sgn','pvb'].forEach(i=>$('#'+i).disabled=false);then()}).withFailureHandler(fail).protokol(id,P(),null,'save')};
@@ -501,7 +544,7 @@ function protDlg(id,keep){const z=D.zlecenia.find(x=>x.id==id),k=D.klienci.find(
  $('#sv').onclick=()=>save(()=>{$('#r').textContent='✔ Zapisano'});
  $('#pvb').onclick=()=>{$('#pvb').disabled=true;google.script.run.withSuccessHandler(r=>{$('#pvb').disabled=false;
    dlg2.className='full';dlg2.innerHTML='<h3 style="margin:0 0 8px">Podgląd protokołu</h3><iframe class="grow" id="pv"></iframe><div class="bot"><button id="pc">Zamknij podgląd</button></div>';dlg2.showModal();$('#pv').srcdoc=r.html;$('#pc').onclick=()=>dlg2.close()}).withFailureHandler(fail).protokol(id,P(),null,'preview')};
- $('#sgn').onclick=()=>save(()=>{const Pv=P();dlg.close();nameStep(id,Pv)})}
+ $('#sgn').onclick=()=>{if($('#p_snd').checked&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test($('#p_sm').value.trim())){alert('Podaj poprawny adres e-mail klienta albo odznacz wysyłkę protokołu.');return}save(()=>{const Pv=P();dlg.close();nameStep(id,Pv)})}}
 function nameStep(id,Pv){const z=D.zlecenia.find(x=>x.id==id),dlg2=$('#dlg2');
  dlg2.className='';dlg2.innerHTML='<h3>Podpis klienta</h3><p class="m">Protokół '+esc(z.nr)+'</p><label>Imię i nazwisko osoby podpisującej (można zostawić puste)</label><input id="p_n" value="'+esc(z.podpisujacy||Pv.osoba||'')+'" autocomplete="off">'+
  '<div class="row"><button id="nb" class="g">← Wstecz</button><button id="nx">Dalej – podpis ✍</button></div>';
@@ -523,9 +566,9 @@ function signStep(id,Pv,name){const z=D.zlecenia.find(x=>x.id==id),dlg2=$('#dlg2
   t.width=Math.max(10,sw);t.height=Math.max(10,sh);t.getContext('2d').drawImage(c,sx,sy,sw,sh,0,0,t.width,t.height);
   ['fin','clr','zm'].forEach(i=>$('#'+i).disabled=true);$('#r').textContent='Generuję PDF, zapisuję w folderze zlecenia i wysyłam e-mail…';
   google.script.run.withSuccessHandler(r=>{D=r.d;render();
-    if(r.local){dlg2.className='';dlg2.innerHTML='<h3>✅ Podpis zapisany w telefonie</h3><p>PDF powstanie, zapisze się w folderze zlecenia i pójdzie mailem na service@rehaservice.pl po kliknięciu „Odbierz i wyślij” (gdy będzie internet).</p><div class="row"><button id="done">Zamknij</button></div>';$('#done').onclick=()=>dlg2.close();return}
+    if(r.local){dlg2.className='';dlg2.innerHTML='<h3>✅ Podpis zapisany w telefonie</h3><p>PDF powstanie, zapisze się w folderze zlecenia i pójdzie mailem na service@rehaservice.pl po kliknięciu „Odbierz i wyślij” (gdy będzie internet). Kopia pójdzie na service@rehaservice.pl'+(Pv.wyslij_do&&Pv.wyslij_do!=='-'?' oraz do klienta na '+esc(Pv.wyslij_do):'')+'.</p><div class="row"><button id="done">Zamknij</button></div>';$('#done').onclick=()=>dlg2.close();return}
     dlg2.className='';dlg2.innerHTML='<h3>✅ Protokół gotowy</h3><p>📁 PDF zapisany jako załącznik w folderze zlecenia '+esc(z.nr)+'.</p>'+
-     (r.mail?'<p style="color:#b91c1c">⚠ Nie udało się wysłać e-maila do firmy: '+esc(r.mail)+'</p>':'<p>✉ Wysłano na adres '+esc('service@rehaservice.pl')+'.</p>')+
+     (r.mail?'<p style="color:#b91c1c">⚠ Nie udało się wysłać e-maila do firmy: '+esc(r.mail)+'</p>':'<p>✉ Kopia wysłana na adres service@rehaservice.pl.</p>')+(r.mailKlient==='ok'?'<p>✉ Protokół wysłany do klienta na '+esc(Pv.wyslij_do)+'.</p>':(r.mailKlient?'<p style="color:#b91c1c">⚠ Nie wysłano do klienta: '+esc(r.mailKlient)+'</p>':'<p class="m">Protokół nie został wysłany do klienta (odznaczone).</p>'))+
      '<div class="row"><a href="https://drive.google.com/uc?export=download&id='+esc(r.id)+'" target="_blank"><button type="button">⬇ Zapisz na komputerze</button></a><a href="'+esc(r.url)+'" target="_blank"><button type="button" class="g">📄 Otwórz PDF</button></a></div>'+
      mailBox(r.id,Pv.email)+'<div class="row"><button id="done" class="g">Zamknij</button></div>';
     bindMail(r.id,'Protokół '+z.nr);$('#done').onclick=()=>dlg2.close()})
@@ -777,6 +820,171 @@ function importPdfDlg(kid,aid){const dlg=$('#dlg'),k=D.klienci.find(x=>x.id==kid
   google.script.run.withSuccessHandler(r=>{D=r.d;render();$('#pi').hidden=true;$('#pr').innerHTML='✅ Dodano urządzeń: <b>'+r.added.length+'</b> · zmieniono daty przeglądu: <b>'+r.updated.length+'</b>'+(r.skipped.length?'<br><small>Pominięto: '+esc(r.skipped.join(', '))+'</small>':'')})
   .withFailureHandler(e=>{$('#pi').disabled=false;$('#pr').textContent='Błąd: '+e.message}).importPdfUrz(kid,aid,items)}
 }
+
+// ================= TOWARY (magazyn) =================
+let tq='',tAv=false,KOS={},tFoto='';
+const nz=t=>String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/ł/g,'l');
+const tMatch=(t,s)=>{const h=nz(t.nazwa+' '+t.producent+' '+t.urzadzenia+' '+t.uwagi);return nz(s).split(/\s+/).filter(Boolean).every(w=>h.includes(w))};
+const tCommon=t=>/wszystk/i.test(t.urzadzenia||'');
+const tInf=t=>String(t.bez_limitu)=='1';
+const tStock=t=>tInf(t)?'<b style="color:#047857">∞ bez limitu</b>':'<b style="color:'+(num(t.ilosc)<=0?'#b91c1c':'#111')+'">'+String(num(t.ilosc)).replace('.',',')+' szt.</b>';
+const okUrl=u=>/^https?:\/\//i.test(String(u||'').trim());
+function tCard(t){const n=num(t.cena_netto),z=num(t.cena_zakupu),br=n*(1+vatv(t.vat)/100);
+ return '<div class="card" data-act="tow" data-id="'+t.id+'" style="cursor:pointer"><div class="d" style="padding:10px;display:flex;gap:10px;align-items:flex-start">'+
+ (t.foto?'<img src="'+esc(t.foto)+'" style="width:64px;height:64px;object-fit:cover;border-radius:6px;flex:none">':'<div style="width:64px;height:64px;border-radius:6px;background:#e5e7eb;display:flex;align-items:center;justify-content:center;font-size:26px;flex:none">📦</div>')+
+ '<div style="flex:1;min-width:0"><b>'+esc(t.nazwa)+'</b>'+(t.producent?' <small>'+esc(t.producent)+'</small>':'')+
+ '<div class="m" style="font-size:12px">Pasuje do: '+(esc(t.urzadzenia)||'—')+'</div>'+
+ '<div style="margin-top:3px">Stan: '+tStock(t)+' &nbsp;·&nbsp; Klient: <b>'+money(n)+' zł</b> <small>netto ('+money(br)+' brutto)</small></div>'+
+ (num(t.rabat)>0?'<div style="font-size:12px;color:#b45309">Rabat domyślny: '+num(t.rabat)+'%</div>':'')+'<div class="m" style="font-size:12px">Zakup: '+(z?money(z)+' zł':'—')+(z&&n?' · marża '+Math.round((n-z)/n*100)+'%':'')+
+ (okUrl(t.link)?' &nbsp; <a href="'+esc(t.link)+'" target="_blank" onclick="event.stopPropagation()">🛒 Zamów</a>':'')+'</div></div></div></div>'}
+function rT(){$('#main').innerHTML='<div class="bar"><input id="tq" placeholder="Szukaj: nazwa, producent, urządzenie (np. Geo)" value="'+esc(tq)+'" oninput="tq=this.value;listT()"><button onclick="towarDlg()">+ Towar</button></div>'+
+ '<label class="chk" style="margin:4px 0"><input type="checkbox" id="tav"'+(tAv?' checked':'')+' onchange="tAv=this.checked;listT()"> Tylko dostępne (stan &gt; 0 lub bez limitu)</label><div id="tl"></div>';listT()}
+function listT(){const all=(D.towary||[]).filter(t=>!tAv||tInf(t)||num(t.ilosc)>0).sort((a,b)=>a.nazwa.localeCompare(b.nazwa));
+ const g1=tq.trim()?all.filter(t=>tMatch(t,tq)):all,g2=tq.trim()?all.filter(t=>!g1.includes(t)&&tCommon(t)):[];
+ $('#tl').innerHTML=(g1.map(tCard).join('')||'<p class="m">Brak towarów'+(tq?' pasujących do wyszukiwania':'. Dodaj pierwszy przyciskiem „+ Towar”')+'.</p>')+
+  (g2.length?'<h4 style="margin:12px 0 4px">Części wspólne (pasują do wszystkich urządzeń)</h4>'+g2.map(tCard).join(''):'')}
+function resizeImg(file,cb){const r=new FileReader();r.onload=()=>{const im=new Image();im.onload=()=>{const m=240,k=Math.min(1,m/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext('2d').drawImage(im,0,0,c.width,c.height);cb(c.toDataURL('image/jpeg',.6))};im.src=r.result};r.readAsDataURL(file)}
+const decIn=(id,l,v)=>'<label>'+l+'</label><input id="'+id+'" type="text" inputmode="decimal" autocomplete="off" value="'+esc(v)+'" oninput="this.value=this.value.replace(/[^0-9.,]/g,\'\')">';
+const vatSel=(id,v)=>'<select id="'+id+'">'+VATS.map(o=>'<option value="'+o[0]+'"'+(String(v||'23')==o[0]?' selected':'')+'>'+o[1]+'</option>').join('')+'</select>';
+function towarDlg(id){const t=(D.towary||[]).find(x=>x.id==id)||{vat:'23',ilosc:'0'},dlg=$('#dlg');tFoto=t.foto||'';
+ dlg.innerHTML='<h3>'+(t.id?'Towar':'Nowy towar')+'</h3><label>Nazwa części *</label><input id="t_nazwa" value="'+esc(t.nazwa)+'">'+
+  '<label>Producent urządzenia</label><input id="t_producent" value="'+esc(t.producent)+'">'+
+  '<label>Pasuje do urządzeń (oddziel przecinkami; dla części wspólnych wpisz „wszystkie”)</label><input id="t_urzadzenia" value="'+esc(t.urzadzenia)+'" placeholder="np. Geo, Geo Pro  albo  wszystkie">'+
+  '<label>Link, gdzie można zamówić</label><input id="t_link" type="url" value="'+esc(t.link)+'" placeholder="https://…">'+
+  '<label>Zdjęcie poglądowe</label><div id="t_pf">'+(tFoto?'<img src="'+esc(tFoto)+'" style="height:80px;border-radius:6px"> ':'')+'</div><input id="t_file" type="file" accept="image/*"><button type="button" class="g" id="t_nof" style="margin-top:4px">Usuń zdjęcie</button>'+
+  decIn('t_cena','Cena dla klienta, netto (zł)',t.cena_netto)+'<label>VAT</label>'+vatSel('t_vat',t.vat)+decIn('t_zakup','Cena zakupu (zł)',t.cena_zakupu)+decIn('t_rabat','Rabat domyślny dla klienta (%) – można zmienić przy dodawaniu',t.rabat)+
+  '<label class="chk" style="margin-top:10px"><input type="checkbox" id="t_inf"'+(tInf(t)?' checked':'')+'> Bez limitu (ilość na magazynie nieograniczona – np. naklejki, paszporty)</label>'+
+  '<div id="t_ilw">'+decIn('t_ilosc','Ilość na magazynie (szt.)',t.ilosc)+'</div>'+
+  '<label>Uwagi</label><textarea id="t_uwagi">'+esc(t.uwagi)+'</textarea>'+
+  '<div class="row"><button id="ok">Zapisz</button><button id="no" class="g">Anuluj</button>'+(t.id?'<button id="rm" class="g">Usuń</button>':'')+'</div>';
+ dlg.showModal();const sync=()=>{$('#t_ilw').style.display=$('#t_inf').checked?'none':''};$('#t_inf').onchange=sync;sync();
+ $('#t_file').onchange=e=>{const f=e.target.files[0];if(f)resizeImg(f,u=>{tFoto=u;$('#t_pf').innerHTML='<img src="'+u+'" style="height:80px;border-radius:6px"> '})};
+ $('#t_nof').onclick=()=>{tFoto='';$('#t_pf').innerHTML='';$('#t_file').value=''};
+ $('#no').onclick=()=>dlg.close();
+ if(t.id)$('#rm').onclick=()=>{if(confirm('Usunąć ten towar z magazynu? (w zleceniach pozostaną zapisane pozycje)')){dlg.close();run('del','Towary',t.id)}};
+ $('#ok').onclick=()=>{const g=k=>$('#t_'+k).value.trim();if(!g('nazwa')){alert('Podaj nazwę części');return}
+  const o=Object.assign({},t,{nazwa:g('nazwa'),producent:g('producent'),urzadzenia:g('urzadzenia'),link:g('link'),foto:tFoto,cena_netto:g('cena'),vat:$('#t_vat').value,cena_zakupu:g('zakup'),rabat:g('rabat'),bez_limitu:$('#t_inf').checked?'1':'',ilosc:$('#t_inf').checked?(t.ilosc||'0'):g('ilosc')||'0',uwagi:g('uwagi')});
+  dlg.close();run('save','Towary',o)}}
+// wybór towaru z magazynu: cb({t,ilosc,cena,vat})
+function towarPick(cb,hint){const dlg=$('#dlg');
+ dlg.innerHTML='<h3>Dodaj część z magazynu</h3><input id="pk_q" placeholder="Szukaj: nazwa, producent, urządzenie" autocomplete="off" value="'+esc(hint||'')+'"><div id="pk_l" style="max-height:50vh;overflow:auto;margin-top:6px"></div><div class="row"><button id="no" class="g">Anuluj</button></div>';
+ dlg.showModal();$('#no').onclick=()=>dlg.close();
+ const L=()=>{const s=$('#pk_q').value.trim(),all=(D.towary||[]).slice().sort((a,b)=>a.nazwa.localeCompare(b.nazwa)),g1=s?all.filter(t=>tMatch(t,s)):all,g2=s?all.filter(t=>!g1.includes(t)&&tCommon(t)):[];
+  const row=t=>'<div class="li" data-pk="'+t.id+'" style="cursor:pointer"><span><b>'+esc(t.nazwa)+'</b> <small>'+esc(t.producent)+'</small><br><small>Stan: '+tStock(t)+' · '+money(num(t.cena_netto))+' zł netto</small></span><span>＋</span></div>';
+  $('#pk_l').innerHTML=g1.map(row).join('')+(g2.length?'<div class="m" style="margin-top:8px">Części wspólne:</div>'+g2.map(row).join(''):'')||'<p class="m">Nic nie znaleziono.</p>';
+  $('#pk_l').querySelectorAll('[data-pk]').forEach(e=>e.onclick=()=>qtyStep((D.towary||[]).find(x=>x.id==e.dataset.pk)))};
+ const qtyStep=t=>{dlg.innerHTML='<h3>'+esc(t.nazwa)+'</h3><p class="m">Stan magazynu: '+tStock(t)+'</p>'+decIn('pk_il','Ilość (szt.)','1')+decIn('pk_c','Cena katalogowa dla klienta, netto (zł)',t.cena_netto)+decIn('pk_r','Rabat (%)',t.rabat)+'<label>VAT</label>'+vatSel('pk_v',t.vat)+'<div class="row"><button id="ok">Dodaj</button><button id="no" class="g">Anuluj</button></div>';
+  $('#no').onclick=()=>dlg.close();
+  $('#ok').onclick=()=>{const il=num($('#pk_il').value);if(il<=0){alert('Podaj ilość');return}if(!tInf(t)&&il>num(t.ilosc)&&!confirm('Na magazynie jest tylko '+num(t.ilosc)+' szt. Dodać mimo to?'))return;dlg.close();cb({t:t,ilosc:il,cena:$('#pk_c').value,rabat:$('#pk_r').value,vat:$('#pk_v').value})}};
+ $('#pk_q').oninput=L;L()}
+// części w zleceniu (ekran Koszty)
+function stashKo(){const v=stack[stack.length-1];if(!v||v.s!='koszty')return;const o={};KF.forEach(k=>{const e=$('#c_'+k);if(e)o[k]=e.value});KOS[v.id]=o}
+const pozOf=id=>(D.pozycje||[]).filter(p=>p.zlecenieId==id);
+function pozHtml(id){const L=pozOf(id);return '<label>Części z magazynu</label>'+(L.map(p=>'<div class="li" data-act="pozE" data-id="'+p.id+'" style="cursor:pointer"><span><b>'+esc(p.nazwa)+'</b><br><small>'+String(num(p.ilosc)).replace('.',',')+' szt. × '+money(num(p.cena_netto))+' zł netto'+(num(p.rabat)>0?', <b>rabat '+num(p.rabat)+'%</b>':'')+', VAT '+esc(p.vat)+'%</small></span><b>'+money(num(p.ilosc)*num(p.cena_netto)*(1-num(p.rabat)/100))+' zł</b></div>').join('')||'<div class="m">Brak – dodaj część z magazynu.</div>')+
+ '<div class="row"><button type="button" class="g" data-act="pozA" data-id="'+id+'">＋ Dodaj część z magazynu</button></div>'}
+function pozAdd(zId){stashKo();const z=D.zlecenia.find(x=>x.id==zId),hint=dvOf(z).map(u=>u.nazwa).filter((v,i,a)=>a.indexOf(v)==i).slice(0,1).join(' ');
+ towarPick(r=>runThen(null,'pozZapisz',{zlecenieId:zId,towarId:r.t.id,nazwa:r.t.nazwa,ilosc:r.ilosc,cena_netto:r.cena,rabat:r.rabat,vat:r.vat}),'')}
+function pozEdit(pid){stashKo();const p=(D.pozycje||[]).find(x=>x.id==pid),dlg=$('#dlg');if(!p)return;
+ dlg.innerHTML='<h3>'+esc(p.nazwa)+'</h3>'+decIn('pe_il','Ilość (szt.)',p.ilosc)+decIn('pe_c','Cena katalogowa, netto (zł)',p.cena_netto)+decIn('pe_r','Rabat (%)',p.rabat)+'<label>VAT</label>'+vatSel('pe_v',p.vat)+'<div class="row"><button id="ok">Zapisz</button><button id="no" class="g">Anuluj</button><button id="rm" class="g">Usuń z zlecenia</button></div>';
+ dlg.showModal();$('#no').onclick=()=>dlg.close();
+ $('#rm').onclick=()=>{dlg.close();runThen(null,'pozUsun',pid)};
+ $('#ok').onclick=()=>{if(num($('#pe_il').value)<=0){alert('Podaj ilość');return}dlg.close();runThen(null,'pozZapisz',{id:pid,ilosc:$('#pe_il').value,cena_netto:$('#pe_c').value,rabat:$('#pe_r').value,vat:$('#pe_v').value})}}
+
+// ================= OFERTY =================
+let OF=null,ofq='';
+const OFST=['Robocza','Wysłana','Zaakceptowana','Odrzucona','Skorygowana'];
+const ofLines=o=>{try{return JSON.parse(o.linie||'[]')}catch(e){return[]}};
+const ofTot=L=>{let n=0,b=0;L.forEach(l=>{const x=num(l.ilosc)*num(l.cena)*(1-num(l.rabat)/100);n+=x;b+=x*(1+vatv(l.vat)/100)});return{n:n,b:b}};
+function rO(){$('#main').innerHTML='<div class="bar"><input placeholder="Szukaj oferty: klient, numer" value="'+esc(ofq)+'" oninput="ofq=this.value;listO()"><button onclick="ofNew(\'\')">+ Oferta</button></div><div id="ol"></div>';listO()}
+function listO(){const L=(D.oferty||[]).filter(o=>!ofq||nz(o.nr+' '+kn(o.klientId)).includes(nz(ofq))).sort((a,b)=>String(b.nr).localeCompare(String(a.nr)));
+ $('#ol').innerHTML=L.map(o=>{const t=ofTot(ofLines(o));return '<div class="card" data-act="ofO" data-id="'+o.id+'" style="cursor:pointer"><div class="d" style="padding:10px"><b>'+esc(o.nr)+' · '+esc(kn(o.klientId))+'</b> <span class="b">'+esc(o.status||'Robocza')+'</span>'+(o.korekta_do?' <small>(korekta '+esc(o.korekta_do)+')</small>':'')+'<br><small>'+esc(o.typ)+' · netto '+money(t.n)+' zł · brutto '+money(t.b)+' zł'+(o.wazna_do?' · ważna do '+esc(o.wazna_do):'')+'</small></div></div>'}).join('')||'<p class="m">Brak ofert. Kliknij „+ Oferta”.</p>'}
+function plusDays(n){const d=new Date();d.setDate(d.getDate()+n);return iso(d)}
+function ofNew(kid,draft){OF=Object.assign({id:'',klientId:kid||'',typ:'Przegląd',urzadzenia:'',linie:[],wazna_do:plusDays(30),uwagi:'',status:'Robocza',zlecenieId:'',pdf:'',email:'',nr:'',utworzono:'',autor:D.me},draft||{});OF.linie=OF.linie||[];push('oferta','new')}
+function ofOpen(id){const o=(D.oferty||[]).find(x=>x.id==id);if(!o)return;OF=Object.assign({},o,{linie:ofLines(o)});push('oferta',id)}
+// oferta z trwającego zlecenia
+function ofFromZ(zId){const z=D.zlecenia.find(x=>x.id==zId),L=[];if(!z)return;
+ if(num(z.przeglad_cena)*num(z.przeglad_ilosc)>0)L.push({rodzaj:'przeglad',opis:'Przegląd okresowy urządzeń',ilosc:z.przeglad_ilosc,jm:'szt.',cena:z.przeglad_cena,vat:z.przeglad_vat||'23'});
+ if(num(z.praca_godz)*num(z.praca_stawka)>0)L.push({rodzaj:'praca',opis:'Robocizna serwisanta',ilosc:z.praca_godz,jm:'godz.',cena:z.praca_stawka,vat:z.praca_vat||'23'});
+ pozOf(zId).forEach(p=>L.push({rodzaj:'towar',towarId:p.towarId,opis:p.nazwa,ilosc:p.ilosc,jm:'szt.',cena:p.cena_netto,rabat:p.rabat,vat:p.vat}));
+ if(num(z.czesci_netto)>0)L.push({rodzaj:'inne',opis:'Części'+(z.czesci_opis?': '+z.czesci_opis:''),ilosc:'1',jm:'kpl.',cena:z.czesci_netto,vat:z.czesci_vat||'23'});
+ if(num(z.dojazd_netto)>0)L.push({rodzaj:'dojazd',opis:'Dojazd',ilosc:'1',jm:'szt.',cena:z.dojazd_netto,vat:z.dojazd_vat||'23'});
+ ofNew(z.klientId,{typ:z.typ=='Przegląd'?'Przegląd':'Naprawa',urzadzenia:z.urzadzenia||'',linie:L,zlecenieId:zId,uwagi:z.opis_usterki||''})}
+function ofLast(kid,f){const k=D.klienci.find(x=>x.id==kid)||{},ids=[kid].concat(k.rodzic?[k.rodzic]:[]);
+ const Z=D.zlecenia.filter(z=>ids.includes(z.klientId)&&num(z[f])>0).sort((a,b)=>String(b.utworzono).localeCompare(String(a.utworzono)));return Z.length?Z[0][f]:''}
+function ofSel(){return[...document.querySelectorAll('#of_dv input[type=checkbox]:not(.all)')].filter(c=>c.checked).map(c=>c.value)}
+function ofAuto(){const n=ofSel().length||1;
+ const has=r=>OF.linie.some(l=>l.rodzaj==r);
+ if(OF.typ=='Przegląd'){if(!has('przeglad'))OF.linie.push({rodzaj:'przeglad',opis:'Przegląd okresowy urządzeń medycznych',ilosc:String(n),jm:'szt.',cena:ofLast(OF.klientId,'przeglad_cena'),vat:'23'});else OF.linie.forEach(l=>{if(l.rodzaj=='przeglad')l.ilosc=String(n)})}
+ else{if(!has('praca'))OF.linie.push({rodzaj:'praca',opis:'Naprawa – robocizna serwisanta',ilosc:'1',jm:'godz.',cena:ofLast(OF.klientId,'praca_stawka'),vat:'23'});
+  if(!has('dojazd'))OF.linie.push({rodzaj:'dojazd',opis:'Dojazd do klienta',ilosc:'1',jm:'szt.',cena:ofLast(OF.klientId,'dojazd_netto'),vat:'23'})}
+ rOf()}
+function ofTotals(){const t=ofTot(OF.linie),e=$('#of_sum');if(e)e.innerHTML='Razem: netto <b>'+money(t.n)+' zł</b> · brutto <b>'+money(t.b)+' zł</b>'}
+function ofPayload(){const dv=$('#of_dv')?ofSel().join(','):OF.urzadzenia;OF.urzadzenia=dv;
+ return{id:OF.id,nr:OF.nr,utworzono:OF.utworzono,klientId:OF.klientId,typ:OF.typ,urzadzenia:dv,linie:JSON.stringify(OF.linie),wazna_do:OF.wazna_do,uwagi:OF.uwagi,status:OF.status||'Robocza',zlecenieId:OF.zlecenieId,pdf:OF.pdf,autor:OF.autor||D.me,email:OF.email,data_wyslania:OF.data_wyslania||'',data_decyzji:OF.data_decyzji||'',zalaczniki:OF.zalaczniki||'',korekta_do:OF.korekta_do||''}}
+function ofSave(then,quiet){if(!OF.klientId){alert('Wybierz klienta');return}
+ $('#busy').hidden=false;google.script.run.withSuccessHandler(r=>{$('#busy').hidden=true;D=r.d;OF.id=r.id;OF.nr=r.nr;OF.utworzono=r.utworzono;const v=stack[stack.length-1];if(v&&v.s=='oferta')v.id=r.id;if(then)then();else if(!quiet){render();alert('Zapisano ofertę '+r.nr)}})
+  .withFailureHandler(e=>{$('#busy').hidden=true;alert('Błąd: '+e.message)}).ofertaZapisz(ofPayload())}
+function ofBack(){if($('#of_dv')&&OF.klientId&&(OF.id||OF.linie.length))ofSave(popView,true);else popView()}
+function ofClientEmail(kid){const k=D.klienci.find(x=>x.id==kid)||{},ids=[kid].concat(k.rodzic?[k.rodzic]:[]);const c=ids.reduce((a,i)=>a.concat(kontOf(i)),[]).find(c=>c.email);return c?c.email:((String(k.kontakt||'').match(/[^\s,;]+@[^\s,;]+\.[^\s,;]+/)||[''])[0])}
+function rOf(){if(!OF){popView();return}const o=OF;$('#ht').textContent=o.nr?'Oferta '+o.nr:'Nowa oferta';
+ const dv=D.urzadzenia.filter(u=>u.klientId==o.klientId),sel=String(o.urzadzenia||'').split(',');
+ const kopt=D.klienci.slice().sort((a,b)=>kn(a.id).localeCompare(kn(b.id)));
+ const lin=o.linie.map((l,i)=>'<div class="card"><div class="d" style="padding:8px"><input data-i="'+i+'" data-f="opis" value="'+esc(l.opis)+'" placeholder="Opis pozycji"><div class="row" style="margin:6px 0 0"><div style="flex:1;min-width:70px"><small>Ilość</small><input data-i="'+i+'" data-f="ilosc" inputmode="decimal" value="'+esc(l.ilosc)+'"></div><div style="flex:1;min-width:90px"><small>Cena netto zł</small><input data-i="'+i+'" data-f="cena" inputmode="decimal" value="'+esc(l.cena)+'"></div><div style="flex:1;min-width:60px"><small>Rabat %</small><input data-i="'+i+'" data-f="rabat" inputmode="decimal" value="'+esc(l.rabat)+'"></div><div style="flex:1;min-width:70px"><small>VAT</small><select data-i="'+i+'" data-f="vat">'+VATS.map(x=>'<option value="'+x[0]+'"'+(String(l.vat||'23')==x[0]?' selected':'')+'>'+x[1]+'</option>').join('')+'</select></div><button class="g" data-act="ofX" data-id="'+i+'" style="align-self:flex-end">✕</button></div></div></div>').join('');
+ $('#main').innerHTML='<div class="card"><div class="d" style="padding:10px">'+
+  '<label>Klient *</label>'+(o.zlecenieId||o.id?'<div><b>'+esc(kn(o.klientId))+'</b></div>':'<input id="of_ks" placeholder="🔍 Szukaj klienta (nazwa, NIP, adres)" autocomplete="off" style="margin-bottom:4px"><select id="of_k" size="5"></select>')+
+  '<label>Rodzaj</label><select id="of_typ"><option>Przegląd</option><option>Naprawa</option></select>'+
+  '<label>Urządzenia</label><div id="of_dv">'+(dv.length?(dv.length>1?'<label class="chk"><input type="checkbox" class="all"> <b>Zaznacz wszystkie ('+dv.length+')</b></label>':'')+dv.map(u=>'<label class="chk"><input type="checkbox" value="'+u.id+'"'+(sel.includes(u.id)?' checked':'')+'> '+esc(u.nazwa)+' <small>('+esc(u.nr_seryjny)+')</small></label>').join(''):'<i class="m">'+(o.klientId?'Klient nie ma urządzeń':'Najpierw wybierz klienta')+'</i>')+'</div></div></div>'+
+  '<h4 style="margin:10px 0 4px">Pozycje oferty</h4>'+(lin||'<p class="m">Brak pozycji.</p>')+
+  '<div class="row"><button class="g" data-act="ofAuto">✨ Dodaj pozycje automatycznie</button><button class="g" data-act="ofT">＋ Towar z magazynu</button><button class="g" data-act="ofP">＋ Praca</button><button class="g" data-act="ofD">＋ Dojazd</button><button class="g" data-act="ofW">＋ Własna pozycja</button></div>'+
+  '<div class="card"><div class="d" style="padding:10px"><label>Oferta ważna do</label><input id="of_w" type="date" value="'+esc(o.wazna_do)+'"><label>Uwagi / warunki (widoczne w ofercie)</label><textarea id="of_u">'+esc(o.uwagi)+'</textarea>'+
+  (o.id?'<label>Status</label><select id="of_st">'+OFST.map(s=>'<option'+(o.status==s?' selected':'')+'>'+s+'</option>').join('')+'</select>':'')+
+  '<label>E-mail klienta (do wysyłki oferty)</label><input id="of_em" type="email" value="'+esc(o.email||ofClientEmail(o.klientId))+'"></div></div>'+
+  (o.id?'<div class="card"><div class="d" style="padding:10px"><b>Załączniki</b> <small class="m">(np. e-mail z ofertą, zapytanie klienta)</small><div id="of_zl">'+ofZal(o)+'</div><input id="of_f" type="file" style="margin-top:6px"></div></div>'+
+   '<div class="card"><div class="d" style="padding:10px"><b>Status: '+esc(o.status||'Robocza')+'</b>'+(o.data_wyslania?' <small>· wysłana '+esc(o.data_wyslania)+'</small>':'')+(o.data_decyzji?' <small>· decyzja '+esc(o.data_decyzji)+'</small>':'')+(o.korekta_do?'<br><small>Korekta oferty '+esc(o.korekta_do)+'</small>':'')+
+   '<div class="row"><button class="g" data-act="ofSent">✔ Oznacz jako wysłaną (wysłałem sam)</button><button class="g" data-act="ofAcc">✅ Zaakceptowana</button><button class="g" data-act="ofRej">❌ Odrzucona</button><button class="g" data-act="ofK">✏ Korekta (nowa wersja)</button><button class="g" data-act="ofDel">🗑 Usuń ofertę</button></div></div></div>':'')+
+  '<div class="stick"><div id="of_sum"></div></div>'+
+  '<div class="row"><button data-act="ofS">Zapisz</button><button class="g" data-act="ofPdf">📄 PDF</button><button class="g" data-act="ofM">✉ Wyślij klientowi</button>'+(o.zlecenieId?'':'<button class="g" data-act="ofZ">🔧 Utwórz zlecenie</button>')+'</div>'+
+  (o.zlecenieId&&D.zlecenia.find(z=>z.id==o.zlecenieId)?'<p class="m">Powiązane zlecenie: <a href="#" onclick="push(\'z\',\''+o.zlecenieId+'\');return false">'+esc(D.zlecenia.find(z=>z.id==o.zlecenieId).nr)+'</a></p>':'')+'<div id="of_r" class="m"></div>';
+ $('#of_typ').value=o.typ;$('#of_typ').onchange=e=>{OF.typ=e.target.value};
+ const ks=$('#of_ks'),kk=$('#of_k');if(ks){const fill=()=>{const s=ks.value.trim();kk.innerHTML=kopt.filter(k=>!s||nz(kn(k.id)+' '+k.nip+' '+k.adres).includes(nz(s))||k.id==OF.klientId).map(k=>'<option value="'+esc(k.id)+'"'+(k.id==OF.klientId?' selected':'')+'>'+esc(kn(k.id))+'</option>').join('')};fill();
+  ks.oninput=()=>{fill();if(ks.value.trim()&&kk.options.length)kk.selectedIndex=0;kk.dispatchEvent(new Event('change'))};
+  kk.onchange=()=>{if(kk.value&&kk.value!=OF.klientId){OF.klientId=kk.value;OF.urzadzenia='';OF.email='';const s=ks.value;rOf();$('#of_ks').value=s;$('#of_ks').dispatchEvent(new Event('input'))}}}
+ const all=document.querySelector('#of_dv .all'),bx=()=>[...document.querySelectorAll('#of_dv input[type=checkbox]:not(.all)')];
+ if(all){all.onchange=()=>bx().forEach(c=>c.checked=all.checked)}
+ const ff=$('#of_f');if(ff)ff.onchange=e=>ofUp(e.target.files[0]);$('#of_w').onchange=e=>OF.wazna_do=e.target.value;$('#of_u').oninput=e=>OF.uwagi=e.target.value;$('#of_em').oninput=e=>OF.email=e.target.value;const st=$('#of_st');if(st)st.onchange=e=>OF.status=e.target.value;
+ document.querySelectorAll('[data-f]').forEach(e=>{const h=()=>{let v=e.value;if(e.dataset.f=='ilosc'||e.dataset.f=='cena'||e.dataset.f=='rabat'){v=v.replace(/[^0-9.,]/g,'');if(e.value!=v)e.value=v}OF.linie[+e.dataset.i][e.dataset.f]=v;ofTotals()};e.oninput=h;e.onchange=h});
+ ofTotals()}
+const ofZalL=o=>{try{return JSON.parse(o.zalaczniki||'[]')}catch(e){return[]}};
+function ofZal(o){const L=ofZalL(o);return L.map(f=>'<div class="li"><a href="'+esc(f.url)+'" target="_blank">📎 '+esc(f.name)+'</a><button class="g" data-act="ofFx" data-id="'+esc(f.id)+'">✕</button></div>').join('')||'<div class="m">Brak załączników.</div>'}
+function ofUp(f){if(!f)return;if(f.size>15*1024*1024){alert('Plik jest za duży (limit 15 MB)');return}
+ const r=new FileReader();r.onload=()=>{const b64=String(r.result).split(',')[1];$('#busy').hidden=false;
+  google.script.run.withSuccessHandler(d=>{$('#busy').hidden=true;D=d;const o=D.oferty.find(x=>x.id==OF.id);if(o)OF.zalaczniki=o.zalaczniki;$('#of_zl').innerHTML=ofZal(OF);$('#of_f').value=''}).withFailureHandler(e=>{$('#busy').hidden=true;alert('Błąd: '+e.message)}).ofertaPlik(OF.id,f.name,f.type,b64)};r.readAsDataURL(f)}
+function ofSetSt(st,msg){OF.status=st;if(st=='Wysłana')OF.data_wyslania=iso(new Date());else OF.data_decyzji=iso(new Date());ofSave(()=>{render();if(msg)setTimeout(msg,50)})}
+function ofLinkRes(r,msg){const e=$('#of_r');if(e)e.innerHTML=msg||'<a href="https://drive.google.com/uc?export=download&id='+esc(r.id)+'" target="_blank"><button type="button">⬇ Zapisz PDF na komputerze</button></a> <a href="'+esc(r.url)+'" target="_blank"><button type="button" class="g">📄 Otwórz PDF</button></a>'}
+Object.assign(ACT,{
+ tow:id=>towarDlg(id),pozA:id=>pozAdd(id),pozE:id=>pozEdit(id),
+ ofO:id=>ofOpen(id),ofX:i=>{OF.linie.splice(+i,1);rOf()},ofAuto:()=>{OF.urzadzenia=ofSel().join(',');ofAuto()},
+ ofT:()=>{OF.urzadzenia=ofSel().join(',');towarPick(r=>{OF.linie.push({rodzaj:'towar',towarId:r.t.id,opis:r.t.nazwa,ilosc:String(r.ilosc),jm:'szt.',cena:r.cena,rabat:r.rabat,vat:r.vat});rOf()},'')},
+ ofP:()=>{OF.urzadzenia=ofSel().join(',');OF.linie.push({rodzaj:'praca',opis:'Robocizna serwisanta',ilosc:'1',jm:'godz.',cena:ofLast(OF.klientId,'praca_stawka'),vat:'23'});rOf()},
+ ofD:()=>{OF.urzadzenia=ofSel().join(',');OF.linie.push({rodzaj:'dojazd',opis:'Dojazd do klienta',ilosc:'1',jm:'szt.',cena:ofLast(OF.klientId,'dojazd_netto'),vat:'23'});rOf()},
+ ofW:()=>{OF.urzadzenia=ofSel().join(',');OF.linie.push({rodzaj:'inne',opis:'',ilosc:'1',jm:'szt.',cena:'',vat:'23'});rOf()},
+ ofS:()=>ofSave(),
+ ofPdf:()=>ofSave(()=>{$('#busy').hidden=false;google.script.run.withSuccessHandler(r=>{$('#busy').hidden=true;D=r.d;OF.pdf=r.id;ofLinkRes(r)}).withFailureHandler(e=>{$('#busy').hidden=true;alert('Błąd: '+e.message)}).oferta(OF.id,'pdf')}),
+ ofM:()=>{const to=(OF.email||'').trim();if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)){alert('Wpisz poprawny e-mail klienta');return}
+  if(!confirm('Wysłać ofertę do '+to+' (z adresu firmowego, kopia dla service@)?'))return;
+  ofSave(()=>{$('#busy').hidden=false;google.script.run.withSuccessHandler(d=>{$('#busy').hidden=true;D=d;const o=D.oferty.find(x=>x.id==OF.id);if(o)OF.status=o.status;rOf();ofLinkRes(null,'✅ Oferta wysłana na '+esc(to))}).withFailureHandler(e=>{$('#busy').hidden=true;alert('Błąd: '+e.message)}).ofertaWyslij(OF.id,to)})},
+ ofZ:()=>{if(!confirm('Utworzyć zlecenie na podstawie tej oferty? (części zostaną zdjęte z magazynu)'))return;
+  ofSave(()=>{$('#busy').hidden=false;google.script.run.withSuccessHandler(r=>{$('#busy').hidden=true;D=r.d;stack.pop();push('z',r.zId)}).withFailureHandler(e=>{$('#busy').hidden=true;alert('Błąd: '+e.message)}).ofertaDoZlecenia(OF.id)})},
+ ofz:id=>flush(id,()=>ofFromZ(id)),
+ ofSent:()=>{if(!OF.id){ofSave(()=>ACT.ofSent());return}ofSetSt('Wysłana')},
+ ofAcc:()=>{if(!OF.id){ofSave(()=>ACT.ofAcc());return}ofSetSt('Zaakceptowana',()=>{if(!OF.zlecenieId&&confirm('Oferta zaakceptowana. Utworzyć teraz zlecenie?'))ACT.ofZ()})},
+ ofRej:()=>{if(!OF.id){ofSave(()=>ACT.ofRej());return}ofSetSt('Odrzucona')},
+ ofK:()=>{if(!OF.id){alert('Najpierw zapisz ofertę');return}if(!confirm('Utworzyć korektę? Powstanie nowa oferta robocza z tymi samymi pozycjami, a ta zostanie oznaczona jako „Skorygowana”.'))return;
+  const src=Object.assign({},OF,{linie:OF.linie.map(l=>Object.assign({},l))});OF.status='Skorygowana';OF.data_decyzji=iso(new Date());
+  ofSave(()=>{stack.pop();ofNew(src.klientId,{typ:src.typ,urzadzenia:src.urzadzenia,linie:src.linie,uwagi:src.uwagi,email:src.email,korekta_do:src.nr})})},
+ ofDel:()=>{if(!OF.id||!confirm('Usunąć ofertę '+OF.nr+' wraz z załącznikami? Tego nie można cofnąć.'))return;
+  $('#busy').hidden=false;google.script.run.withSuccessHandler(d=>{$('#busy').hidden=true;D=d;OF=null;popView()}).withFailureHandler(e=>{$('#busy').hidden=true;alert('Błąd: '+e.message)}).ofertaUsun(OF.id)},
+ ofFx:fid=>{if(!confirm('Usunąć załącznik?'))return;$('#busy').hidden=false;google.script.run.withSuccessHandler(d=>{$('#busy').hidden=true;D=d;const o=D.oferty.find(x=>x.id==OF.id);if(o)OF.zalaczniki=o.zalaczniki;$('#of_zl').innerHTML=ofZal(OF)}).withFailureHandler(e=>{$('#busy').hidden=true;alert('Błąd: '+e.message)}).ofertaPlikUsun(OF.id,fid)}});
 
 run('init');
 </script></body></html>
